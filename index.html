@@ -106,11 +106,40 @@
             <p id="detail-empty-hint" class="muted" hidden>
               This sheet has no entries yet. Open it in Google Sheets to add a row.
             </p>
+
+            <!-- The entries the score is the sum of. Column headings live here rather
+                 than being read from the sheet's own row 2: what the three columns mean
+                 is already fixed by HISTORY_RANGE, so reading them would only add a way
+                 for the two to disagree. -->
+            <p class="score-label">History</p>
+            <p id="history-status" class="muted" hidden></p>
+            <p id="history-count" class="muted" hidden></p>
+            <!-- tabindex and role make the capped scroll box reachable by keyboard, which
+                 an overflow container is not on its own. -->
+            <div
+              class="history-scroll"
+              id="history-scroll"
+              tabindex="0"
+              role="region"
+              aria-label="Entry history"
+            >
+              <table class="history">
+                <thead>
+                  <tr>
+                    <th scope="col" class="col-date">Date</th>
+                    <th scope="col" class="col-comment">Comment</th>
+                    <th scope="col" class="col-value">Value</th>
+                  </tr>
+                </thead>
+                <tbody id="history-rows"></tbody>
+              </table>
+            </div>
+
             <p class="row">
               <a id="detail-link" class="primary" target="_blank" rel="noopener noreferrer">
                 Open in Google Sheets
               </a>
-              <button type="button" id="detail-refresh" class="link-button">Refresh score</button>
+              <button type="button" id="detail-refresh" class="link-button">Refresh</button>
             </p>
           </div>
         </div>

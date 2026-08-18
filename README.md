@@ -23,10 +23,10 @@ Flow:
    authorised and only a "no access" message is shown.
 3. The folder's spreadsheets are listed once, alphabetically. Typing in the input
    filters that list by case-insensitive substring, with no further Drive requests.
-4. Clicking a name shows that sheet's credit score in the right-hand column, with the
-   list still on screen on the left, so you can move between sheets without going back
-   and forth. If the filter matches nothing, a button offers to copy the template under
-   the typed name.
+4. Clicking a name shows that sheet's credit score and its entry history in the
+   right-hand column, with the list still on screen on the left, so you can move between
+   sheets without going back and forth. If the filter matches nothing, a button offers to
+   copy the template under the typed name.
 
 The app screen is a two-column grid that collapses to a single stacked column below
 `52rem`; the other screens (sign-in, no-access, not-configured) stay at the narrower
@@ -52,17 +52,43 @@ one set per colour scheme) and the mixing is done by `color-mix` in `styles.css`
 `app.js` only supplying the position. That is deliberate: the colour then follows an
 OS light/dark switch without the score having to be re-read.
 
-This is also why `readCreditScore` asks Sheets for `UNFORMATTED_VALUE` — the default
+This is also why `readSheetData` asks Sheets for `UNFORMATTED_VALUE` — the default
 gives Sheets' own rendering (`1,240`), which cannot be turned back into a number without
 guessing at the locale's separators. The consequence is that display formatting is the
 page's (`Intl.NumberFormat`), not the sheet's, so custom cell formats are not mirrored.
+
+## History
+
+Under the score, the entries it is the sum of: `HISTORY_RANGE` (`A3:C`, open-ended) — a
+date/time in column A, a comment in B, the value in C. Everything is fetched in a single
+`values:batchGet` alongside the score, and the table scrolls inside a capped box rather
+than lengthening the page.
+
+Rows are sorted **newest first, by the date column** rather than by row position. That is
+why the range is read unformatted: an unformatted date cell is a Sheets serial number
+(days since 1899-12-30), which orders exactly, where `01/08/2026` cannot be ordered
+without knowing which field is the month. Two consequences:
+
+- Dates are rendered by `Intl.DateTimeFormat` in the **viewer's** locale, not the sheet's
+  — the same trade-off as the score. They are formatted in UTC on purpose: a serial number
+  is a naive wall-clock reading, so treating it as UTC and printing it as UTC reproduces
+  what the sheet shows, where the browser's zone would shift every entry by its offset.
+- A date cell holding *typed text* has nothing to sort by. Those rows keep their text
+  verbatim and collect at the bottom of the table.
+
+Every row is rendered — no paging or virtualising. That is fine into the high hundreds; a
+sheet with thousands of entries would pause visibly when selected, and the fix then is to
+render less, not to fetch less, since the fetch is one request either way.
+
+The "no entries yet" hint is driven by the row count, not by a score of zero, so a sheet
+whose entries happen to cancel out is not told it is empty.
 
 ## Files
 
 | File | Responsibility |
 |---|---|
 | `index.html` | Single page; screens and the two columns' panes are hidden sections |
-| `config.js` | The four identifiers plus the score-colour range |
+| `config.js` | The four identifiers, the score-colour range, the history range |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
 | `api.js` | Drive and Sheets calls, normalised errors |
 | `app.js` | State machine and DOM wiring |

@@ -14,10 +14,35 @@ const SCREENS = ['config', 'signin', 'checking', 'denied', 'app'];
 const LEFT_PANES = ['busy', 'no-match', 'list'];
 const RIGHT_PANES = ['placeholder', 'detail'];
 
-// The score arrives as a raw number now (see readCreditScore), so the page does its own
-// formatting. One instance, not one per read: constructing an Intl formatter is the
-// expensive part.
+// Scores and entry values arrive as raw numbers now (see readSheetData), so the page does
+// its own formatting. One instance each, not one per read: constructing an Intl formatter
+// is the expensive part.
 const scoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+// UTC on purpose. A Sheets serial number is a naive wall-clock reading in the
+// spreadsheet's own timezone; converting it as if it were UTC and formatting it back in
+// UTC reproduces exactly what the sheet shows. Formatting in the browser's zone would
+// shift every entry by the local offset.
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'UTC',
+});
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeZone: 'UTC',
+});
+
+// Days between the Sheets epoch (1899-12-30) and the Unix epoch.
+const SHEETS_EPOCH_OFFSET = 25569;
+
+function formatSerialDate(serial) {
+  // Rounded to the second: the time of day is a binary fraction of a day, so 14:30 would
+  // otherwise land on 14:29:59.999.
+  const date = new Date(Math.round((serial - SHEETS_EPOCH_OFFSET) * 86400) * 1000);
+  // A whole serial is a date with no time of day, so do not print a spurious 00:00.
+  return Number.isInteger(serial) ? dateFormat.format(date) : dateTimeFormat.format(date);
+}
 
 // Every spreadsheet in the folder, fetched once when the app opens. Filtering runs
 // against this cache, so typing costs nothing.
@@ -192,7 +217,7 @@ async function showDetail(file) {
   if (!matchMedia('(min-width: 52rem)').matches) {
     el('right-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  await loadCreditScore(file.id);
+  await loadSheetData(file.id);
 }
 
 // Where a score sits on the colour ramp: neutral ink at zero, saturating towards green
@@ -234,23 +259,88 @@ function paintScore(node, score) {
   node.style.setProperty('--score-t', `${ramp.t * 100}%`);
 }
 
-async function loadCreditScore(spreadsheetId) {
+// A message in place of the table, for loading and for a failed read. Hiding the table
+// with it means an empty frame is not left standing in either case.
+function setHistoryStatus(message) {
+  const status = el('history-status');
+  status.textContent = message ?? '';
+  status.hidden = message === null;
+  el('history-scroll').hidden = message !== null;
+}
+
+function renderHistory(rows) {
+  const body = el('history-rows');
+  const fragment = document.createDocumentFragment();
+
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    const cells = [
+      {
+        className: 'col-date',
+        text: row.date === null ? row.dateText : formatSerialDate(row.date),
+      },
+      { className: 'col-comment', text: row.comment },
+      { className: 'col-value', text: row.value === null ? '—' : scoreFormat.format(row.value) },
+    ];
+    for (const { className, text } of cells) {
+      const cell = document.createElement('td');
+      cell.className = className;
+      // Comments are user-controlled, so they are only ever set as text.
+      cell.textContent = text;
+      tr.append(cell);
+    }
+    fragment.append(tr);
+  }
+
+  // One append rather than one per row, and one clear rather than removeChild in a loop.
+  body.textContent = '';
+  body.append(fragment);
+
+  const box = el('history-scroll');
+  // An empty sheet gets no bordered box holding nothing but column headings — the "no
+  // entries yet" hint above it is the whole message.
+  box.hidden = rows.length === 0;
+  // Otherwise the previous sheet's scroll position carries over to a shorter table.
+  box.scrollTop = 0;
+}
+
+async function loadSheetData(spreadsheetId) {
   const scoreNode = el('detail-score');
   const hint = el('detail-empty-hint');
+  const count = el('history-count');
+
   scoreNode.textContent = '…';
   // Clear the tint up front, so the previous sheet's colour is not left sitting under
   // the placeholder — or under the em dash if this read fails.
   paintScore(scoreNode, null);
   hint.hidden = true;
+  count.hidden = true;
+  el('history-rows').textContent = '';
+  setHistoryStatus('Loading…');
 
   try {
-    const value = await api.readCreditScore(spreadsheetId);
-    scoreNode.textContent = value === null ? '—' : scoreFormat.format(value);
-    paintScore(scoreNode, value);
-    // A brand-new sheet always scores zero, because entries are added in Sheets.
-    hint.hidden = !(value === null || value === 0);
+    const { score, history } = await api.readSheetData(spreadsheetId);
+    // Clicking through the list faster than Sheets answers would otherwise let an older
+    // response paint over a newer one — which matters more now that a whole table rides
+    // on it than it did for a single number.
+    if (spreadsheetId !== selectedId) return;
+
+    scoreNode.textContent = score === null ? '—' : scoreFormat.format(score);
+    paintScore(scoreNode, score);
+
+    // Status cleared before rendering, not after: clearing it un-hides the table, and
+    // renderHistory is what decides whether an empty one should be shown at all.
+    setHistoryStatus(null);
+    renderHistory(history);
+    count.textContent = `${history.length} ${history.length === 1 ? 'entry' : 'entries'}`;
+    count.hidden = history.length === 0;
+    // Driven by the rows rather than by the score: a sheet whose entries happen to sum to
+    // zero does have entries, and used to be told it had none.
+    hint.hidden = history.length > 0;
   } catch (error) {
+    if (spreadsheetId !== selectedId) return;
     scoreNode.textContent = '—';
+    setHistoryStatus('The history could not be read.');
     handleFailure(error);
   }
 }
@@ -340,7 +430,7 @@ async function boot() {
   });
   el('create-button').addEventListener('click', () => void create());
   el('detail-refresh').addEventListener('click', (event) => {
-    void loadCreditScore(event.currentTarget.dataset.fileId);
+    void loadSheetData(event.currentTarget.dataset.fileId);
   });
 
   const missing = missingConfigKeys();

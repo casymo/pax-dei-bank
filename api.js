@@ -128,23 +128,63 @@ export function compareByName(a, b) {
   return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
 }
 
-// The credit score, read from the score cell as a number.
+// The credit score and the entry history behind it, in one request.
 //
-// UNFORMATTED_VALUE is what makes the colour ramp in app.js possible: the default
-// FORMATTED_VALUE hands back Sheets' own rendering ("1,240"), and turning that back
-// into a number means guessing which of the separators is the decimal one. The page
-// formats the number for display itself instead.
+// UNFORMATTED_VALUE serves both, which is why they can share a request at all. The
+// default FORMATTED_VALUE hands back Sheets' own rendering — "1,240" for the score, and
+// a locale-formatted string for a date, whose field order cannot be recovered without
+// guessing. Unformatted, the score is a number and a date cell is a Sheets serial
+// number, which sorts exactly. app.js formats both for display.
 //
-// null covers both an empty cell and a formula error — Sheets returns "#REF!" as a
-// string, which must not be mistaken for a score.
-export async function readCreditScore(spreadsheetId) {
+// batchGet returns valueRanges in the order the ranges were given, omitting `values`
+// for a range that holds nothing.
+export async function readSheetData(spreadsheetId) {
   const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
-  const url =
-    `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}` +
-    `/values/${encodeURIComponent(CONFIG.SCORE_CELL)}?${params}`;
-  const data = await apiFetch(url);
-  const raw = data.values?.[0]?.[0];
-  return typeof raw === 'number' ? raw : null;
+  params.append('ranges', CONFIG.SCORE_CELL);
+  params.append('ranges', CONFIG.HISTORY_RANGE);
+
+  const data = await apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params}`,
+  );
+  const [scoreRange, historyRange] = data.valueRanges ?? [];
+
+  // null covers an empty cell and a formula error alike — Sheets returns "#REF!" as a
+  // string, which must not be mistaken for a score.
+  const rawScore = scoreRange?.values?.[0]?.[0];
+
+  return {
+    score: typeof rawScore === 'number' ? rawScore : null,
+    history: toHistory(historyRange?.values ?? []),
+  };
+}
+
+// Sheets omits trailing empty rows entirely, returns [] for a blank row in the middle,
+// and returns a short array when a row's trailing cells are empty — so every field here
+// is optional, and a row can turn out to be nothing at all.
+function toHistory(rows) {
+  return rows
+    .map(([date, comment, value]) => ({
+      // A number is a real date cell. Anything else is text somebody typed, which is
+      // kept verbatim and shown as-is, because it cannot be ordered.
+      date: typeof date === 'number' ? date : null,
+      dateText: typeof date === 'number' ? '' : String(date ?? ''),
+      comment: String(comment ?? ''),
+      value: typeof value === 'number' ? value : null,
+    }))
+    .filter(
+      (row) =>
+        row.date !== null || row.dateText !== '' || row.comment !== '' || row.value !== null,
+    )
+    .sort(compareByDateDesc);
+}
+
+// Newest first. A row whose date cell is not a real date has nothing to order by, so it
+// sinks to the end; Array#sort is stable, so those keep the sheet's own order among
+// themselves.
+export function compareByDateDesc(a, b) {
+  if (a.date === null) return b.date === null ? 0 : 1;
+  if (b.date === null) return -1;
+  return b.date - a.date;
 }
 
 export async function createFromTemplate(name) {

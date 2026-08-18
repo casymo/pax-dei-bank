@@ -26,12 +26,17 @@ export const CONFIG = {
   // at MIN.
   SCORE_MIN: -10,
   SCORE_MAX: 10,
+
+  // Rows 3 and down of the first tab: date/time, comment, value. Open-ended, so new
+  // rows are picked up without a config change. Rows 1-2 hold the score and the sheet's
+  // own header row.
+  HISTORY_RANGE: 'A3:C',
 };
 
 // The identifiers that have to be filled in by hand. Listed explicitly rather than
-// derived from CONFIG: the check exists to catch "somebody forgot to paste an ID",
-// which does not apply to the numeric ramp bounds — those have working defaults, and
-// treating every entry as a required string would report them as missing.
+// derived from CONFIG: the check exists to catch "somebody forgot to paste an ID", which
+// does not apply to the ramp bounds or the history range — those ship with working
+// defaults, and inspecting every entry instead would report them as missing.
 const REQUIRED_STRING_KEYS = ['CLIENT_ID', 'FOLDER_ID', 'TEMPLATE_ID', 'SCORE_CELL'];
 
 // Returns the names of any config entries that are still blank, so the app can say
