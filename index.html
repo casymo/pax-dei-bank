@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pax Dei Bank</title>
+    <!-- Asset paths must stay relative: this is a GitHub project site served from
+         /pax-dei-bank/, so a leading slash would resolve against the user site root. -->
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header id="app-header" hidden>
+      <span class="brand">Pax Dei Bank</span>
+      <span class="spacer"></span>
+      <span id="user-email" class="email"></span>
+      <button type="button" id="sign-out" class="link-button">Sign out</button>
+    </header>
+
+    <main>
+      <!-- Screen: a config value is blank -->
+      <section id="screen-config" hidden>
+        <h1>Not configured</h1>
+        <p>These values are still missing from <code>config.js</code>:</p>
+        <ul id="config-missing-list"></ul>
+      </section>
+
+      <!-- Screen: signed out -->
+      <section id="screen-signin" hidden>
+        <h1>Pax Dei Bank</h1>
+        <p>Sign in with the Google account that has access to the shared Drive folder.</p>
+        <button type="button" id="sign-in" class="primary">Sign in with Google</button>
+      </section>
+
+      <!-- Screen: checking folder access -->
+      <section id="screen-checking" hidden>
+        <p class="muted" id="checking-text">Loading…</p>
+      </section>
+
+      <!-- Screen: folder not reachable by this account -->
+      <section id="screen-denied" hidden>
+        <h1>No access</h1>
+        <p>
+          <strong id="denied-email"></strong> cannot open the Drive folder this site works
+          with. Access is granted by sharing that folder — ask whoever owns it to add this
+          address, then sign in again.
+        </p>
+        <button type="button" id="denied-sign-out" class="primary">Use a different account</button>
+      </section>
+
+      <!-- Screen: the app itself -->
+      <section id="screen-app" hidden>
+        <form id="search-form" autocomplete="off">
+          <label for="search-input">Sheet name</label>
+          <div class="row">
+            <input
+              type="text"
+              id="search-input"
+              placeholder="Enter a name…"
+              spellcheck="false"
+              required
+            />
+            <button type="submit" id="search-button" class="primary">Search</button>
+          </div>
+        </form>
+
+        <!-- Panel: nothing searched yet -->
+        <div id="panel-idle" class="panel" hidden>
+          <p class="muted">Enter a name to find its sheet.</p>
+        </div>
+
+        <!-- Panel: request in flight -->
+        <div id="panel-busy" class="panel" hidden>
+          <p class="muted" id="busy-text">Searching…</p>
+        </div>
+
+        <!-- Panel: no sheet matched -->
+        <div id="panel-no-match" class="panel" hidden>
+          <p>No sheet found for “<strong id="no-match-term"></strong>”.</p>
+          <button type="button" id="create-button" class="primary">
+            Create it from the template
+          </button>
+        </div>
+
+        <!-- Panel: several sheets matched -->
+        <div id="panel-list" class="panel" hidden>
+          <p id="list-heading"></p>
+          <ul id="match-list" class="match-list"></ul>
+        </div>
+
+        <!-- Panel: one sheet, showing its credit score -->
+        <div id="panel-detail" class="panel" hidden>
+          <h2 id="detail-name"></h2>
+          <p class="score-label">Credit score</p>
+          <p class="score" id="detail-score"></p>
+          <p id="detail-empty-hint" class="muted" hidden>
+            This sheet has no entries yet. Open it in Google Sheets to add a row.
+          </p>
+          <p class="row">
+            <a id="detail-link" class="primary" target="_blank" rel="noopener noreferrer">
+              Open in Google Sheets
+            </a>
+            <button type="button" id="detail-refresh" class="link-button">Refresh score</button>
+            <button type="button" id="detail-back" class="link-button" hidden>Back to matches</button>
+          </p>
+        </div>
+      </section>
+
+      <p id="error" class="error" hidden></p>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
