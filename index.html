@@ -47,61 +47,72 @@
         <button type="button" id="denied-sign-out" class="primary">Use a different account</button>
       </section>
 
-      <!-- Screen: the app itself -->
-      <section id="screen-app" hidden>
-        <form id="search-form" autocomplete="off">
-          <label for="search-input">Sheet name</label>
-          <div class="row">
-            <input
-              type="text"
-              id="search-input"
-              placeholder="Enter a name…"
-              spellcheck="false"
-              required
-            />
-            <button type="submit" id="search-button" class="primary">Search</button>
+      <!-- Screen: the app itself. Two independent columns — picking a sheet on the
+           left never hides the left, so the list and the score are on screen together.
+           Below the breakpoint in styles.css they stack into one column. -->
+      <section id="screen-app" class="workspace" hidden>
+        <div class="column column-list">
+          <!-- Filtering happens on every keystroke, so there is no submit button. The
+               form element is kept anyway: a lone text input still submits on Enter,
+               and an unhandled submit would reload the page and cost a re-auth. app.js
+               binds a preventDefault handler to stop that. -->
+          <form id="search-form" autocomplete="off">
+            <div class="row">
+              <input
+                type="text"
+                id="search-input"
+                placeholder="Filter by name…"
+                aria-label="Filter sheets by name"
+                spellcheck="false"
+              />
+            </div>
+          </form>
+
+          <!-- Left pane: listing or creating in flight -->
+          <div id="left-busy" hidden>
+            <p class="muted" id="busy-text">Loading…</p>
           </div>
-        </form>
 
-        <!-- Panel: nothing searched yet -->
-        <div id="panel-idle" class="panel" hidden>
-          <p class="muted">Enter a name to find its sheet.</p>
+          <!-- Left pane: nothing matches the filter, so offer to create it -->
+          <div id="left-no-match" hidden>
+            <p>No sheet found for “<strong id="no-match-term"></strong>”.</p>
+            <button type="button" id="create-button" class="primary">
+              Create it from the template
+            </button>
+          </div>
+
+          <!-- Left pane: the sheet list, filtered by whatever is in the input -->
+          <div id="left-list" hidden>
+            <div class="list-header">
+              <p id="list-heading" class="muted"></p>
+              <button type="button" id="list-refresh" class="link-button">Refresh</button>
+            </div>
+            <p id="list-empty" class="muted" hidden></p>
+            <ul id="match-list" class="match-list"></ul>
+          </div>
         </div>
 
-        <!-- Panel: request in flight -->
-        <div id="panel-busy" class="panel" hidden>
-          <p class="muted" id="busy-text">Searching…</p>
-        </div>
+        <div class="column column-detail">
+          <!-- Right pane: no sheet picked yet -->
+          <div id="right-placeholder">
+            <p class="muted">Pick a sheet to see its credit score.</p>
+          </div>
 
-        <!-- Panel: no sheet matched -->
-        <div id="panel-no-match" class="panel" hidden>
-          <p>No sheet found for “<strong id="no-match-term"></strong>”.</p>
-          <button type="button" id="create-button" class="primary">
-            Create it from the template
-          </button>
-        </div>
-
-        <!-- Panel: several sheets matched -->
-        <div id="panel-list" class="panel" hidden>
-          <p id="list-heading"></p>
-          <ul id="match-list" class="match-list"></ul>
-        </div>
-
-        <!-- Panel: one sheet, showing its credit score -->
-        <div id="panel-detail" class="panel" hidden>
-          <h2 id="detail-name"></h2>
-          <p class="score-label">Credit score</p>
-          <p class="score" id="detail-score"></p>
-          <p id="detail-empty-hint" class="muted" hidden>
-            This sheet has no entries yet. Open it in Google Sheets to add a row.
-          </p>
-          <p class="row">
-            <a id="detail-link" class="primary" target="_blank" rel="noopener noreferrer">
-              Open in Google Sheets
-            </a>
-            <button type="button" id="detail-refresh" class="link-button">Refresh score</button>
-            <button type="button" id="detail-back" class="link-button" hidden>Back to matches</button>
-          </p>
+          <!-- Right pane: the selected sheet -->
+          <div id="right-detail" hidden>
+            <h2 id="detail-name"></h2>
+            <p class="score-label">Credit score</p>
+            <p class="score" id="detail-score"></p>
+            <p id="detail-empty-hint" class="muted" hidden>
+              This sheet has no entries yet. Open it in Google Sheets to add a row.
+            </p>
+            <p class="row">
+              <a id="detail-link" class="primary" target="_blank" rel="noopener noreferrer">
+                Open in Google Sheets
+              </a>
+              <button type="button" id="detail-refresh" class="link-button">Refresh score</button>
+            </p>
+          </div>
         </div>
       </section>
 

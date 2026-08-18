@@ -8,11 +8,19 @@ import { ApiError } from './api.js';
 const el = (id) => document.getElementById(id);
 
 const SCREENS = ['config', 'signin', 'checking', 'denied', 'app'];
-const PANELS = ['idle', 'busy', 'no-match', 'list', 'detail'];
 
-// Remembered so "Back to matches" can restore the list without re-querying Drive.
+// The app screen has two independently switched columns, so a sheet can be open on
+// the right while the list stays put on the left.
+const LEFT_PANES = ['busy', 'no-match', 'list'];
+const RIGHT_PANES = ['placeholder', 'detail'];
+
+// Every spreadsheet in the folder, fetched once when the app opens. Filtering runs
+// against this cache, so typing costs nothing.
+let files = [];
 let matches = [];
 let term = '';
+// Which sheet the right column is showing, so the list can mark it as current.
+let selectedId = null;
 
 function showScreen(name) {
   for (const screen of SCREENS) {
@@ -21,11 +29,17 @@ function showScreen(name) {
   el('app-header').hidden = name !== 'app';
 }
 
-function showPanel(name, busyText = 'Searching…') {
-  for (const panel of PANELS) {
-    el(`panel-${panel}`).hidden = panel !== name;
+function showLeft(name, busyText = 'Loading…') {
+  for (const pane of LEFT_PANES) {
+    el(`left-${pane}`).hidden = pane !== name;
   }
   if (name === 'busy') el('busy-text').textContent = busyText;
+}
+
+function showRight(name) {
+  for (const pane of RIGHT_PANES) {
+    el(`right-${pane}`).hidden = pane !== name;
+  }
 }
 
 function showError(message) {
@@ -73,8 +87,62 @@ async function enterApp() {
 
   el('user-email').textContent = auth.getEmail() ?? '';
   showScreen('app');
-  showPanel('idle');
+  // Signing in as somebody else must not leave the previous account's sheet on screen.
+  selectedId = null;
+  showRight('placeholder');
   el('search-input').focus();
+  await loadSheetList();
+}
+
+async function loadSheetList() {
+  showLeft('busy', 'Loading sheets…');
+  try {
+    files = await api.listSpreadsheets();
+  } catch (error) {
+    files = [];
+    matches = [];
+    // Land on the list pane rather than an empty column, so "Refresh" is a working
+    // retry. Deliberately not routed through applyFilter: with a filter typed that
+    // would offer to create a sheet, which is the wrong suggestion when the problem
+    // is that the folder could not be read at all.
+    el('list-heading').textContent = '';
+    el('list-empty').textContent = 'The sheet list could not be loaded.';
+    el('list-empty').hidden = false;
+    el('match-list').textContent = '';
+    showLeft('list');
+    handleFailure(error);
+    return;
+  }
+  applyFilter();
+}
+
+// Case-insensitive substring match, done here rather than in the Drive query.
+//
+// Drive's `name contains 'x'` operator only does prefix matching on words, so it
+// would not find "bank" when given "ank" — it cannot express "contains" in the
+// ordinary sense. Filtering locally is exact and also avoids having to escape
+// quotes into the `q` parameter. The cost is holding the whole folder listing in
+// memory, which is fine at prototype scale but would need revisiting for thousands
+// of files.
+function filterByName(list, needle) {
+  const lowered = needle.trim().toLowerCase();
+  if (!lowered) return list;
+  return list.filter((file) => file.name.toLowerCase().includes(lowered));
+}
+
+function applyFilter() {
+  term = el('search-input').value.trim();
+  matches = filterByName(files, term);
+
+  // An active filter matching nothing is the create opportunity. An empty filter
+  // matching nothing just means the folder is empty, which Create cannot help with
+  // since there is no name to give the new sheet.
+  if (matches.length === 0 && term !== '') {
+    el('no-match-term').textContent = term;
+    showLeft('no-match');
+    return;
+  }
+  renderMatches();
 }
 
 async function signIn() {
@@ -94,20 +162,31 @@ async function signIn() {
 
 function signOut() {
   auth.signOut();
+  files = [];
   matches = [];
   term = '';
+  selectedId = null;
   el('search-input').value = '';
+  showRight('placeholder');
   clearError();
   showScreen('signin');
 }
 
-async function showDetail(file, { fromList }) {
-  showPanel('detail');
+async function showDetail(file) {
+  selectedId = file.id;
+  showRight('detail');
   el('detail-name').textContent = file.name;
   el('detail-link').href =
     file.webViewLink ?? `https://docs.google.com/spreadsheets/d/${file.id}/edit`;
-  el('detail-back').hidden = !fromList;
   el('detail-refresh').dataset.fileId = file.id;
+  // Repaint the list so the highlight moves to this row. Cheap, and it keeps the
+  // selected state derived from selectedId rather than tracked on DOM nodes.
+  if (!el('left-list').hidden) renderMatches();
+  // When the columns are stacked (narrow screens) the detail sits below the list, so
+  // it would otherwise open off-screen.
+  if (!matchMedia('(min-width: 52rem)').matches) {
+    el('right-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   await loadCreditScore(file.id);
 }
 
@@ -129,80 +208,67 @@ async function loadCreditScore(spreadsheetId) {
 }
 
 function renderMatches() {
-  const heading = el('list-heading');
-  heading.textContent = `${matches.length} sheets match “${term}”:`;
+  const count = matches.length;
+  el('list-heading').textContent =
+    term === ''
+      ? `${count} ${count === 1 ? 'sheet' : 'sheets'}`
+      : `${count} of ${files.length} sheets match “${term}”`;
+
+  const empty = el('list-empty');
+  empty.hidden = files.length > 0;
+  empty.textContent = 'No sheets in this folder yet. Type a name to create one.';
 
   const list = el('match-list');
   list.textContent = '';
   for (const file of matches) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'link-button';
+    button.className = 'match';
     // Sheet names are user-controlled, so they are only ever set as text.
     button.textContent = file.name;
+    if (file.id === selectedId) {
+      button.classList.add('selected');
+      // Tells screen readers which row the detail column belongs to; the highlight
+      // alone would only convey that visually.
+      button.setAttribute('aria-current', 'true');
+    }
     button.addEventListener('click', () => {
-      showDetail(file, { fromList: true }).catch(handleFailure);
+      showDetail(file).catch(handleFailure);
     });
 
     const item = document.createElement('li');
     item.append(button);
     list.append(item);
   }
-  showPanel('list');
-}
-
-function presentResults(found) {
-  matches = found;
-  if (found.length === 0) {
-    el('no-match-term').textContent = term;
-    showPanel('no-match');
-  } else if (found.length === 1) {
-    return showDetail(found[0], { fromList: false });
-  } else {
-    renderMatches();
-  }
-  return Promise.resolve();
-}
-
-async function search(event) {
-  event.preventDefault();
-  clearError();
-
-  term = el('search-input').value.trim();
-  if (!term) return;
-
-  el('search-button').disabled = true;
-  showPanel('busy', 'Searching…');
-  try {
-    await presentResults(await api.searchByName(term));
-  } catch (error) {
-    showPanel('idle');
-    handleFailure(error);
-  } finally {
-    el('search-button').disabled = false;
-  }
+  showLeft('list');
 }
 
 async function create() {
   clearError();
   const button = el('create-button');
   button.disabled = true;
-  showPanel('busy', 'Creating the sheet…');
+  showLeft('busy', 'Creating the sheet…');
 
   try {
-    // Re-check first: a double-click, or somebody else creating the same sheet in
-    // the meantime, must not produce a duplicate.
-    const existing = await api.searchByName(term);
-    if (existing.length > 0) {
+    // Re-list first: a double-click, or somebody else creating the same sheet in the
+    // meantime, must not produce a duplicate. One request refreshes the cache and
+    // answers the duplicate question at the same time.
+    files = await api.listSpreadsheets();
+    if (filterByName(files, term).length > 0) {
       showError(`A sheet matching “${term}” already exists.`);
-      await presentResults(existing);
+      applyFilter();
       return;
     }
 
     const created = await api.createFromTemplate(term);
-    await showDetail(created, { fromList: false });
+    // Splice the new sheet into the cache so the list shows it without another round
+    // trip. applyFilter has to run before showDetail: it turns the left column back
+    // from "Creating…" into the list, which is what lets showDetail highlight the row.
+    files = [...files, created].sort(api.compareByName);
+    applyFilter();
+    await showDetail(created);
   } catch (error) {
-    showPanel('no-match');
+    showLeft('no-match');
     handleFailure(error);
   } finally {
     button.disabled = false;
@@ -213,9 +279,18 @@ async function boot() {
   el('sign-in').addEventListener('click', signIn);
   el('sign-out').addEventListener('click', signOut);
   el('denied-sign-out').addEventListener('click', signOut);
-  el('search-form').addEventListener('submit', search);
+  // A lone text input submits on Enter even with no submit button, and an unhandled
+  // submit reloads the page — which here means signing in again.
+  el('search-form').addEventListener('submit', (event) => event.preventDefault());
+  el('search-input').addEventListener('input', () => {
+    clearError();
+    applyFilter();
+  });
+  el('list-refresh').addEventListener('click', () => {
+    clearError();
+    void loadSheetList();
+  });
   el('create-button').addEventListener('click', () => void create());
-  el('detail-back').addEventListener('click', renderMatches);
   el('detail-refresh').addEventListener('click', (event) => {
     void loadCreditScore(event.currentTarget.dataset.fileId);
   });

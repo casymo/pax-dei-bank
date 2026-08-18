@@ -21,10 +21,16 @@ Flow:
 1. Sign in with Google.
 2. The page reads the configured folder's metadata. If that fails, the account is not
    authorised and only a "no access" message is shown.
-3. Enter a name. The folder's spreadsheets are listed and filtered by
-   case-insensitive substring match.
-4. One match shows its credit score; several show a pick list; none offers to copy the
-   template under that name.
+3. The folder's spreadsheets are listed once, alphabetically. Typing in the input
+   filters that list by case-insensitive substring, with no further Drive requests.
+4. Clicking a name shows that sheet's credit score in the right-hand column, with the
+   list still on screen on the left, so you can move between sheets without going back
+   and forth. If the filter matches nothing, a button offers to copy the template under
+   the typed name.
+
+The app screen is a two-column grid that collapses to a single stacked column below
+`52rem`; the other screens (sign-in, no-access, not-configured) stay at the narrower
+reading measure.
 
 The credit score is the sum of the value column, computed by a `SUM` formula in the
 sheet itself (the cell named by `SCORE_CELL`). Entries are added in Google Sheets, via
@@ -35,7 +41,7 @@ sheet always shows `0`.
 
 | File | Responsibility |
 |---|---|
-| `index.html` | Single page; every UI state is a hidden section |
+| `index.html` | Single page; screens and the two columns' panes are hidden sections |
 | `config.js` | The four configuration values |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
 | `api.js` | Drive and Sheets calls, normalised errors |

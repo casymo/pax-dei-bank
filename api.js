@@ -85,8 +85,9 @@ export async function probeFolder() {
   return folder;
 }
 
-// Every spreadsheet in the folder, template excluded. Searching filters this list
-// client-side; see searchByName below for why.
+// Every spreadsheet in the folder, template excluded, sorted by name. Fetched once
+// when the app opens; the search box filters the result client-side (see
+// filterByName in app.js for why the filtering does not happen in the query).
 export async function listSpreadsheets() {
   const query = [
     `'${CONFIG.FOLDER_ID}' in parents`,
@@ -113,21 +114,18 @@ export async function listSpreadsheets() {
     pageToken = page.nextPageToken;
   } while (pageToken);
 
-  return files.filter((file) => file.id !== CONFIG.TEMPLATE_ID);
+  return files.filter((file) => file.id !== CONFIG.TEMPLATE_ID).sort(compareByName);
 }
 
-// Case-insensitive substring match, done here rather than in the Drive query.
+// The list order, exported so a locally created sheet can be inserted in the right
+// place without a second listing — and so there is only one definition of "sorted".
 //
-// Drive's `name contains 'x'` operator only does prefix matching on words, so it
-// would not find "bank" when given "ank" — it cannot express "contains" in the
-// ordinary sense. Filtering locally is exact and also avoids having to escape
-// quotes into the `q` parameter. The cost is fetching the whole folder listing,
-// which is fine at prototype scale but would need revisiting for thousands of files.
-export async function searchByName(term) {
-  const needle = term.trim().toLowerCase();
-  if (!needle) return [];
-  const files = await listSpreadsheets();
-  return files.filter((file) => file.name.toLowerCase().includes(needle));
+// orderBy=name in the query above keeps the page order stable across nextPageToken
+// paging, but Drive sorts case-sensitively, so "alice" would land after "Zoe".
+// Sorting here folds case together, and numeric puts "Sheet 10" after "Sheet 9"
+// rather than straight after "Sheet 1".
+export function compareByName(a, b) {
+  return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
 }
 
 // The credit score, read from the score cell as Sheets itself formats it.
