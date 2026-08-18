@@ -44,6 +44,12 @@ function formatSerialDate(serial) {
   return Number.isInteger(serial) ? dateFormat.format(date) : dateTimeFormat.format(date);
 }
 
+// An explicit + on a credit, so a button reads as a direction and not just a quantity.
+// The minus comes from the formatter, which uses the locale's own sign.
+function formatSigned(value) {
+  return value > 0 ? `+${scoreFormat.format(value)}` : scoreFormat.format(value);
+}
+
 // Every spreadsheet in the folder, fetched once when the app opens. Filtering runs
 // against this cache, so typing costs nothing.
 let files = [];
@@ -51,6 +57,13 @@ let matches = [];
 let term = '';
 // Which sheet the right column is showing, so the list can mark it as current.
 let selectedId = null;
+
+// The predefined actions, read once when the app opens: the set does not depend on which
+// sheet is open, so the buttons are built once rather than on every selection.
+let actions = [];
+// The entry waiting for confirmation, or null. Carries the sheet it was raised against,
+// so a click cannot be confirmed onto whatever sheet happens to be open by then.
+let pendingEntry = null;
 
 function showScreen(name) {
   for (const screen of SCREENS) {
@@ -121,6 +134,9 @@ async function enterApp() {
   selectedId = null;
   showRight('placeholder');
   el('search-input').focus();
+  // Not awaited: the actions are only needed once a sheet is open, and the list is what
+  // the user is waiting for.
+  void loadActions();
   await loadSheetList();
 }
 
@@ -194,9 +210,12 @@ function signOut() {
   auth.signOut();
   files = [];
   matches = [];
+  actions = [];
   term = '';
   selectedId = null;
   el('search-input').value = '';
+  resetEntry();
+  el('action-buttons').textContent = '';
   showRight('placeholder');
   clearError();
   showScreen('signin');
@@ -205,6 +224,9 @@ function signOut() {
 async function showDetail(file) {
   selectedId = file.id;
   showRight('detail');
+  // A confirmation raised against the previous sheet must not survive into this one, and
+  // a comment typed for one account has no business being pre-filled for another.
+  resetEntry();
   el('detail-name').textContent = file.name;
   el('detail-link').href =
     file.webViewLink ?? `https://docs.google.com/spreadsheets/d/${file.id}/edit`;
@@ -279,14 +301,25 @@ function renderHistory(rows) {
         className: 'col-date',
         text: row.date === null ? row.dateText : formatSerialDate(row.date),
       },
+      // An email is long next to a short date, so the column is ellipsised. That needs an
+      // inner span to hang the cap on (see styles.css), and the full address goes on the
+      // cell's tooltip so nothing is lost to the ellipsis.
+      { className: 'col-author', text: row.author, title: row.author, clip: true },
       { className: 'col-comment', text: row.comment },
       { className: 'col-value', text: row.value === null ? '—' : scoreFormat.format(row.value) },
     ];
-    for (const { className, text } of cells) {
+    for (const { className, text, title, clip } of cells) {
       const cell = document.createElement('td');
       cell.className = className;
-      // Comments are user-controlled, so they are only ever set as text.
-      cell.textContent = text;
+      // Comments and authors are user-controlled, so they are only ever set as text.
+      if (clip) {
+        const inner = document.createElement('span');
+        inner.textContent = text;
+        cell.append(inner);
+      } else {
+        cell.textContent = text;
+      }
+      if (title) cell.title = title;
       tr.append(cell);
     }
     fragment.append(tr);
@@ -343,6 +376,177 @@ async function loadSheetData(spreadsheetId) {
     setHistoryStatus('The history could not be read.');
     handleFailure(error);
   }
+}
+
+function setActionsStatus(message) {
+  const status = el('actions-status');
+  status.textContent = message ?? '';
+  status.hidden = message === null;
+}
+
+function setEntryStatus(message) {
+  const status = el('entry-status');
+  status.textContent = message ?? '';
+  status.hidden = message === null;
+}
+
+// Clears the confirmation without touching the form fields, so cancelling a custom entry
+// leaves what was typed in place to be adjusted.
+function cancelEntry() {
+  pendingEntry = null;
+  el('entry-confirm').hidden = true;
+  setEntryStatus(null);
+}
+
+// The stronger reset, for when the entry is finished with entirely: a written row, or a
+// different sheet taking over the column, neither of which should leave a half-typed
+// comment behind.
+function resetEntry() {
+  cancelEntry();
+  el('custom-comment').value = '';
+  el('custom-value').value = '';
+}
+
+// The actions are read once per session rather than per sheet — they are the same set
+// whichever account is open.
+//
+// A failure here is deliberately not fatal and not routed through handleFailure: the
+// custom form still works without them, and bouncing to the sign-in screen over a sheet
+// nobody has opened yet would be a worse outcome than a line saying they are missing.
+async function loadActions() {
+  el('action-buttons').textContent = '';
+  setActionsStatus('Loading actions…');
+
+  try {
+    actions = await api.readActions();
+  } catch {
+    actions = [];
+    setActionsStatus('The predefined actions could not be loaded.');
+    return;
+  }
+
+  setActionsStatus(actions.length === 0 ? 'No predefined actions are configured.' : null);
+  renderActions();
+}
+
+function renderActions() {
+  const container = el('action-buttons');
+  container.textContent = '';
+
+  for (const action of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'action';
+    // Labels come from the actions sheet, so they are only ever appended as text.
+    button.append(action.label);
+
+    // The value rides along on the button: a label alone says what happened, not what it
+    // costs, and the confirmation is easier to trust when it matches what was clicked.
+    const value = document.createElement('span');
+    value.className = 'action-value';
+    value.textContent = formatSigned(action.value);
+    button.append(value);
+
+    button.addEventListener('click', () => requestEntry(action.comment, action.value));
+    container.append(button);
+  }
+}
+
+// The single funnel for the buttons and the custom form alike: validate, then ask.
+// Nothing is written here — confirmEntry is the only thing that talks to Sheets.
+function requestEntry(comment, value) {
+  clearError();
+  const trimmed = comment.trim();
+
+  if (trimmed === '') {
+    setEntryStatus('Enter a comment for the entry.');
+    return;
+  }
+  if (!Number.isFinite(value)) {
+    setEntryStatus('Enter a number for the value.');
+    return;
+  }
+  // The form only exists inside the detail pane, so there is always a sheet open; this
+  // guards the state, not the user.
+  if (selectedId === null) return;
+
+  pendingEntry = { spreadsheetId: selectedId, comment: trimmed, value };
+  el('entry-confirm-text').textContent =
+    `Add “${trimmed}” (${formatSigned(value)}) to ${el('detail-name').textContent}?`;
+  setEntryStatus(null);
+  el('entry-confirm').hidden = false;
+  el('entry-confirm-add').focus();
+}
+
+async function confirmEntry() {
+  if (pendingEntry === null) return;
+  // showDetail already clears a pending entry when the column changes, so this only
+  // catches a path that missed it — but writing to the wrong person's sheet is bad
+  // enough to be worth checking twice.
+  if (pendingEntry.spreadsheetId !== selectedId) {
+    cancelEntry();
+    return;
+  }
+
+  const { spreadsheetId, comment, value } = pendingEntry;
+  const add = el('entry-confirm-add');
+  const cancel = el('entry-confirm-cancel');
+
+  clearError();
+  add.disabled = true;
+  cancel.disabled = true;
+  setEntryStatus('Adding entry…');
+
+  try {
+    await api.appendEntry(spreadsheetId, {
+      // Only ever absent if the userinfo call failed; an entry with a blank author is
+      // still worth more than a refused one.
+      author: auth.getEmail() ?? '',
+      comment,
+      value,
+    });
+    resetEntry();
+    // The score is a SUM in the sheet, so re-reading is what shows the new total — and
+    // it puts the new row in the table without building it here from what was sent.
+    await loadSheetData(spreadsheetId);
+  } catch (error) {
+    // The confirmation stays up, so a transient failure can simply be retried.
+    setEntryStatus(null);
+    handleFailure(error);
+  } finally {
+    add.disabled = false;
+    cancel.disabled = false;
+  }
+}
+
+// How much one press of a stepper button, or of an arrow key in the field, moves the
+// value by.
+const VALUE_STEP = 0.1;
+
+// What the replaced spinner buttons do. Written out rather than calling the input's own
+// stepUp/stepDown, which throw InvalidStateError on a step="any" field — and the field
+// stays step="any" on purpose: pinning it to 0.1 would make a typed 0.25 fail the
+// browser's own validation and block the form, which is a worse trade than writing four
+// lines of arithmetic.
+function nudgeValue(direction) {
+  const input = el('custom-value');
+  const delta = direction * VALUE_STEP;
+  const current = Number(input.value.trim());
+  // An empty or unparsable field steps from zero, so the first press gives ±0.1 rather
+  // than nothing at all.
+  const next = input.value.trim() === '' || !Number.isFinite(current) ? delta : current + delta;
+  // Rounded to shed the dust binary floats leave behind: 0.1 + 0.2 is not 0.3, and the
+  // field would otherwise show all seventeen digits of the difference.
+  input.value = String(Math.round(next * 1e6) / 1e6);
+  // The buttons are out of the tab order, so focus has to be put somewhere deliberate.
+  input.focus();
+}
+
+function submitCustomEntry() {
+  const raw = el('custom-value').value.trim();
+  // An empty or unparsable number input reads back as '', and Number('') is 0 — which
+  // would quietly write a zero-value entry. NaN routes it to the validation message.
+  requestEntry(el('custom-comment').value, raw === '' ? Number.NaN : Number(raw));
 }
 
 function renderMatches() {
@@ -426,12 +630,34 @@ async function boot() {
   });
   el('list-refresh').addEventListener('click', () => {
     clearError();
+    // Refresh picks up edits to the actions sheet too, so a changed button set does not
+    // need a page reload.
+    void loadActions();
     void loadSheetList();
   });
   el('create-button').addEventListener('click', () => void create());
   el('detail-refresh').addEventListener('click', (event) => {
     void loadSheetData(event.currentTarget.dataset.fileId);
   });
+  // Same reasoning as the search form: an unhandled submit reloads the page, which here
+  // costs a re-auth. This one does have a submit button, so Enter is the ordinary path.
+  el('custom-entry-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitCustomEntry();
+  });
+  el('custom-value-up').addEventListener('click', () => nudgeValue(1));
+  el('custom-value-down').addEventListener('click', () => nudgeValue(-1));
+  // step="any" means the browser does nothing for the arrow keys, so the field would
+  // otherwise be steppable by mouse only.
+  el('custom-value').addEventListener('keydown', (event) => {
+    const direction = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+    if (direction === undefined) return;
+    // Otherwise the caret jumps to one end of the field as well.
+    event.preventDefault();
+    nudgeValue(direction);
+  });
+  el('entry-confirm-add').addEventListener('click', () => void confirmEntry());
+  el('entry-confirm-cancel').addEventListener('click', cancelEntry);
 
   const missing = missingConfigKeys();
   if (missing.length > 0) {

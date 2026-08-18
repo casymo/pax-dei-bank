@@ -114,7 +114,10 @@ export async function listSpreadsheets() {
     pageToken = page.nextPageToken;
   } while (pageToken);
 
-  return files.filter((file) => file.id !== CONFIG.TEMPLATE_ID).sort(compareByName);
+  // The template and the actions sheet are machinery, not somebody's account, so neither
+  // belongs in the list — even though both are ordinary spreadsheets in the folder.
+  const hidden = new Set([CONFIG.TEMPLATE_ID, CONFIG.ACTIONS_ID]);
+  return files.filter((file) => !hidden.has(file.id)).sort(compareByName);
 }
 
 // The list order, exported so a locally created sheet can be inserted in the right
@@ -163,17 +166,22 @@ export async function readSheetData(spreadsheetId) {
 // is optional, and a row can turn out to be nothing at all.
 function toHistory(rows) {
   return rows
-    .map(([date, comment, value]) => ({
+    .map(([date, author, comment, value]) => ({
       // A number is a real date cell. Anything else is text somebody typed, which is
       // kept verbatim and shown as-is, because it cannot be ordered.
       date: typeof date === 'number' ? date : null,
       dateText: typeof date === 'number' ? '' : String(date ?? ''),
+      author: String(author ?? ''),
       comment: String(comment ?? ''),
       value: typeof value === 'number' ? value : null,
     }))
     .filter(
       (row) =>
-        row.date !== null || row.dateText !== '' || row.comment !== '' || row.value !== null,
+        row.date !== null ||
+        row.dateText !== '' ||
+        row.author !== '' ||
+        row.comment !== '' ||
+        row.value !== null,
     )
     .sort(compareByDateDesc);
 }
@@ -185,6 +193,90 @@ export function compareByDateDesc(a, b) {
   if (a.date === null) return b.date === null ? 0 : 1;
   if (b.date === null) return -1;
   return b.date - a.date;
+}
+
+// The predefined actions behind the buttons in the detail view, in sheet order — that
+// order is what decides button order, so it is deliberately not re-sorted here.
+//
+// UNFORMATTED_VALUE for the same reason readSheetData needs it: the value has to come
+// back as a number. Formatted, "-2" would be a string and every action would look like
+// the "somebody typed it as text" case below.
+export async function readActions() {
+  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
+  const data = await apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(CONFIG.ACTIONS_ID)}/values/` +
+      `${encodeURIComponent(CONFIG.ACTIONS_RANGE)}?${params}`,
+  );
+
+  return (data.values ?? [])
+    .map(([label, comment, value]) => {
+      const name = String(label ?? '').trim();
+      return {
+        label: name,
+        // An action with no comment of its own writes its label instead, which is better
+        // than an entry whose comment column is blank.
+        comment: String(comment ?? '').trim() || name,
+        value,
+      };
+    })
+    // A blank row, or one whose value was typed as text, could only ever render as a
+    // button that cannot produce a valid entry.
+    .filter((action) => action.label !== '' && typeof action.value === 'number');
+}
+
+// A timestamp Sheets parses the same way everywhere, built from local clock parts.
+//
+// ISO order is the only unambiguous shape: anything with slashes is read day-first or
+// month-first depending on the spreadsheet's locale. Local rather than UTC on purpose —
+// app.js prints a serial back as a naive wall-clock reading (see formatSerialDate), so
+// the row shows the time the person actually clicked. The cost is that two people in
+// different zones stamp differently; stamping UTC would instead shift the clock for
+// everyone.
+function localTimestamp(now = new Date()) {
+  const pad = (part) => String(part).padStart(2, '0');
+  return (
+    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ` +
+    `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+  );
+}
+
+// USER_ENTERED parses text the way typing it into the cell would, so a comment starting
+// with any of these would become a formula. A leading apostrophe is Sheets' own "this is
+// text" marker and is not kept as part of the stored value.
+function asText(value) {
+  return /^[=+\-@]/.test(value) ? `'${value}` : value;
+}
+
+// Appends one row to the history. The score is a SUM over the value column in the sheet
+// itself, so it needs no writing — re-reading after this returns it already updated.
+export async function appendEntry(spreadsheetId, { author, comment, value }) {
+  const params = new URLSearchParams({
+    // The timestamp has to land in a real date cell. RAW would store it as text, which
+    // toHistory cannot order and so sinks to the bottom of the table.
+    valueInputOption: 'USER_ENTERED',
+    // OVERWRITE — the default, named here because INSERT_ROWS is the tempting choice and
+    // is wrong for this sheet. Inserting shifts the grid, and on an empty history the new
+    // row goes in at row 3, so Sheets rewrites the score formula's own range along with
+    // it: SUM(D3:D) becomes SUM(D4:D) and stops counting the row that caused it. An
+    // inserted row also does not reliably inherit the column's date and number formats.
+    //
+    // Overwriting cannot clobber anything here: the history range runs open-ended to the
+    // bottom of the sheet, so by definition there is nothing below it to lose.
+    insertDataOption: 'OVERWRITE',
+  });
+
+  return apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/` +
+      `${encodeURIComponent(CONFIG.HISTORY_RANGE)}:append?${params}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // The value goes over as a JSON number, so it stays numeric and the SUM sees it.
+      body: JSON.stringify({
+        values: [[localTimestamp(), asText(author), asText(comment), value]],
+      }),
+    },
+  );
 }
 
 export async function createFromTemplate(name) {

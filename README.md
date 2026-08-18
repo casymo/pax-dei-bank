@@ -1,8 +1,8 @@
 # Pax Dei Bank
 
 A static page, hosted on GitHub Pages, that lets authorised Google accounts look up
-or create a Google Sheet in one shared Drive folder and read that sheet's credit
-score.
+or create a Google Sheet in one shared Drive folder, read that sheet's credit score,
+and add entries to it.
 
 Live at <https://pcosel.github.io/pax-dei-bank/>.
 
@@ -27,15 +27,17 @@ Flow:
    right-hand column, with the list still on screen on the left, so you can move between
    sheets without going back and forth. If the filter matches nothing, a button offers to
    copy the template under the typed name.
+5. Entries can be added from the detail view, either from a predefined action or as a
+   free-form comment and value. See [Adding entries](#adding-entries).
 
 The app screen is a two-column grid that collapses to a single stacked column below
 `52rem`; the other screens (sign-in, no-access, not-configured) stay at the narrower
 reading measure.
 
 The credit score is the sum of the value column, computed by a `SUM` formula in the
-sheet itself (the cell named by `SCORE_CELL`). Entries are added in Google Sheets, via
-the "Open in Google Sheets" link — the page only reads the score, so a freshly created
-sheet always shows `0`.
+sheet itself (the cell named by `SCORE_CELL`). The page never writes it — appending an
+entry makes the sheet recompute it, and the reload that follows the append is what shows
+the new total.
 
 ### Score colour
 
@@ -59,10 +61,10 @@ page's (`Intl.NumberFormat`), not the sheet's, so custom cell formats are not mi
 
 ## History
 
-Under the score, the entries it is the sum of: `HISTORY_RANGE` (`A3:C`, open-ended) — a
-date/time in column A, a comment in B, the value in C. Everything is fetched in a single
-`values:batchGet` alongside the score, and the table scrolls inside a capped box rather
-than lengthening the page.
+Under the score, the entries it is the sum of: `HISTORY_RANGE` (`A3:D`, open-ended) — a
+date/time in column A, the author in B, a comment in C, the value in D. Everything is
+fetched in a single `values:batchGet` alongside the score, and the table scrolls inside a
+capped box rather than lengthening the page.
 
 Rows are sorted **newest first, by the date column** rather than by row position. That is
 why the range is read unformatted: an unformatted date cell is a Sheets serial number
@@ -83,12 +85,61 @@ render less, not to fetch less, since the fetch is one request either way.
 The "no entries yet" hint is driven by the row count, not by a score of zero, so a sheet
 whose entries happen to cancel out is not told it is empty.
 
+## Adding entries
+
+The detail view can append a row. The routine ones come from **predefined actions** kept
+in their own spreadsheet (`ACTIONS_ID`), one per row of `ACTIONS_RANGE` (`A2:C`,
+open-ended, row 1 being its header):
+
+| | A (Label) | B (Comment) | C (Value) |
+|---|---|---|---|
+| 1 | Label | Comment | Value |
+| 2 | Late fee | Repayment overdue | -2 |
+| 3 | Repaid | Loan repaid in full | 3 |
+
+Each row becomes a button showing its label and value. Sheet order is button order. A row
+with a blank label, or a value that was typed as text rather than as a number, is skipped
+— it could only render as a button that cannot produce a valid entry. A row with no
+comment of its own writes its label instead. Below the buttons, a comment field and a
+value field cover whatever no action fits.
+
+Both paths go through the same confirmation, and nothing is written until it is accepted.
+Switching sheets clears a pending confirmation, and the sheet it was raised against is
+checked again before the write, so a slow click cannot land on somebody else's account.
+
+The append writes four cells: the timestamp, the signed-in email as author, the comment
+and the value. Two details are load-bearing:
+
+- It uses `valueInputOption=USER_ENTERED`, so column A lands in a **real date cell**. With
+  `RAW` it would be text, which the history has nothing to sort by and so collects at the
+  bottom of the table. The timestamp is written as `YYYY-MM-DD HH:mm:ss` because ISO order
+  is the one shape Sheets parses identically in every locale, from **local** clock parts
+  because a serial is printed back as a naive wall-clock reading — the row shows the time
+  you clicked, at the cost of two people in different zones stamping differently.
+- `USER_ENTERED` also parses text the way typing it would, so a comment starting with `=`,
+  `+`, `-` or `@` would become a formula. Those get a leading apostrophe, Sheets' own
+  "this is text" marker, which is not stored as part of the value.
+
+The append deliberately uses `insertDataOption=OVERWRITE` rather than `INSERT_ROWS`.
+Inserting shifts the grid, and on an empty history the row goes in at row 3 — so Sheets
+helpfully rewrites the score formula's range along with it, `SUM(D3:D)` becoming
+`SUM(D4:D)`, which then excludes the very row that moved it. Inserted rows also do not
+reliably inherit the column's date and number formats. Overwriting risks nothing here:
+the history range is open-ended to the bottom of the sheet, so there is nothing below it.
+
+The actions are read once per session, not per sheet — "Refresh" above the list re-reads
+them, so a changed button set does not need a page reload. Failing to read them is not
+fatal: the free-form form still works and a line says the buttons are missing.
+
+Adding requires **Editor** access to the folder. A viewer can sign in and read everything;
+their append fails with a permission message and writes nothing.
+
 ## Files
 
 | File | Responsibility |
 |---|---|
 | `index.html` | Single page; screens and the two columns' panes are hidden sections |
-| `config.js` | The four identifiers, the score-colour range, the history range |
+| `config.js` | The identifiers, the score-colour range, the history and actions ranges |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
 | `api.js` | Drive and Sheets calls, normalised errors |
 | `app.js` | State machine and DOM wiring |
@@ -122,7 +173,8 @@ Already done for the current deployment; recorded here so it can be reproduced.
 3. **Scopes** (console: **Data Access → Add or remove scopes**, or the older
    **OAuth consent screen → Scopes**). Enable the APIs first or they will not appear
    in the picker.
-   - `https://www.googleapis.com/auth/drive` — Drive and Sheets access
+   - `https://www.googleapis.com/auth/drive` — Drive and Sheets access, reads and writes
+     alike, so appending entries needs no additional scope and no re-consent
    - `openid`, `https://www.googleapis.com/auth/userinfo.email` — to display which
      account is signed in
 
@@ -139,9 +191,19 @@ Already done for the current deployment; recorded here so it can be reproduced.
    `/pax-dei-bank` path — origins do not carry one. Leave redirect URIs empty; the
    GIS token flow does not use them. No API key is needed.
 5. **Drive folder** — share with **Editor** access, ideally to a Google Group so user
-   changes never require a code change. The template spreadsheet lives inside the
-   folder, single tab, with the `SUM` formula in the cell named by `SCORE_CELL` and an
-   open-ended range (`C3:C`) so new rows are counted automatically.
+   changes never require a code change. Editor rather than Viewer is what lets people add
+   entries from the page.
+
+   The template spreadsheet lives inside the folder, single tab, columns
+   `Date/Time | Author | Comment | Value`, with the `SUM` formula in the cell named by
+   `SCORE_CELL` over an open-ended range (`D3:D`) so new rows are counted automatically.
+   Format column A as *Date time* and column D as a number, so rows typed by hand match
+   what the page writes.
+
+   The actions spreadsheet (`ACTIONS_ID`) is an ordinary spreadsheet, most conveniently in
+   the same folder — it is addressed by ID, and both it and the template are filtered out
+   of the sheet list. Its layout is in [Adding entries](#adding-entries). Read access is
+   enough.
 
    Because the folder is in My Drive rather than a Shared Drive, a sheet created by
    user X is **owned by X** and counts against X's storage quota.

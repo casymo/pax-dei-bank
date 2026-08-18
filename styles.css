@@ -1,4 +1,9 @@
 :root {
+  /* Tells the browser which scheme its own widgets should be drawn in — scroll bars, form
+     controls, the caret. Without it they stay light on the dark theme, which is how a pale
+     scroll bar ends up on the history box. */
+  color-scheme: light;
+
   --bg: #fbfaf7;
   --fg: #211f1c;
   --muted: #6f6a63;
@@ -18,6 +23,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    color-scheme: dark;
+
     --bg: #1a1917;
     --fg: #ece9e3;
     --muted: #9b958c;
@@ -129,7 +136,8 @@ h2 {
   gap: 0.625rem;
 }
 
-input[type="text"] {
+input[type="text"],
+input[type="number"] {
   flex: 1 1 12rem;
   min-width: 0;
   padding: 0.5rem 0.625rem;
@@ -140,7 +148,86 @@ input[type="text"] {
   border-radius: 6px;
 }
 
-input[type="text"]:focus-visible,
+/* A value is two or three characters, so it does not grow with the comment beside it. */
+.stepper {
+  position: relative;
+  display: flex;
+  flex: 0 0 6rem;
+}
+
+/* Qualified with the element so it outweighs the attribute selector above. */
+input.value-input {
+  flex: 1 1 auto;
+  /* Room for the buttons sitting over the right-hand end. */
+  padding-right: 1.75rem;
+  font-variant-numeric: tabular-nums;
+
+  /* The native spinner is a browser widget: it can be removed but not restyled, so the
+     buttons below replace it rather than dress it up. Firefox needs the standard
+     property; Chrome and Safari only drop it via the pseudo-elements. */
+  appearance: textfield;
+}
+
+input.value-input::-webkit-outer-spin-button,
+input.value-input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* Inset by a pixel on three sides so they sit inside the input's own border rather than
+   on top of it. */
+.stepper-buttons {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  display: flex;
+  flex-direction: column;
+  width: 1.5rem;
+  border-left: 1px solid var(--line);
+  border-radius: 0 5px 5px 0;
+  overflow: hidden;
+}
+
+.stepper-button {
+  display: flex;
+  flex: 1 1 50%;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.stepper-button + .stepper-button {
+  border-top: 1px solid var(--line);
+}
+
+.stepper-button:hover {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+
+/* Borders rather than ▲/▼: the glyphs vary in size and baseline between fonts, where a
+   border triangle is the same shape everywhere and picks up currentColor on hover. */
+.stepper-button::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-inline: 0.25rem solid transparent;
+}
+
+.stepper-up::before {
+  border-bottom: 0.25rem solid currentColor;
+}
+
+.stepper-down::before {
+  border-top: 0.25rem solid currentColor;
+}
+
+input:focus-visible,
 button:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
@@ -211,9 +298,71 @@ a:focus-visible {
 /* The two lines between the "History" label and the table: a load/failure message and
    the entry count. Only one of them is ever visible, so they share their spacing. */
 #history-status,
-#history-count {
+#history-count,
+#actions-status,
+#entry-status {
   margin: 0.125rem 0 0.5rem;
   font-size: 0.875rem;
+}
+
+.action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.375rem 0 0.75rem;
+}
+
+/* Outlined rather than filled: a whole row of accent-green buttons would drown out the
+   one .primary in the column, and none of these is the obvious thing to press. */
+.action {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4375rem;
+  padding: 0.4375rem 0.75rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.action-value {
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* Inherits the hover colour, so the pair reads as one control. */
+.action:hover .action-value {
+  color: inherit;
+}
+
+#custom-entry-form {
+  margin-bottom: 0.75rem;
+}
+
+/* The one step between a click and a written row, so it is bordered in the accent to
+   separate it from the buttons that raised it. */
+.confirm {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.confirm p {
+  margin: 0 0 0.625rem;
+}
+
+.confirm p:last-child {
+  margin-bottom: 0;
 }
 
 .history-scroll {
@@ -271,6 +420,23 @@ a:focus-visible {
   white-space: nowrap;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.history .col-author {
+  color: var(--muted);
+}
+
+/* An email is long next to a short date, so it is capped and clipped rather than allowed
+   to stretch every row — app.js puts the full address on the cell's title.
+   The cap lives on an inner span because the table is auto-layout, where a max-width on
+   the cell itself is only a suggestion the column-width algorithm may ignore. */
+.history .col-author span {
+  display: inline-block;
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .history .col-comment {

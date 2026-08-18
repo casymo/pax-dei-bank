@@ -104,11 +104,77 @@
             <p class="score-label">Credit score</p>
             <p class="score" id="detail-score"></p>
             <p id="detail-empty-hint" class="muted" hidden>
-              This sheet has no entries yet. Open it in Google Sheets to add a row.
+              This sheet has no entries yet. Add the first one below.
             </p>
 
+            <!-- Adding an entry. The buttons come from the actions sheet, so the wording
+                 and the value of a routine entry are decided once, in one place; the
+                 form below them covers whatever no action fits. Both go through the same
+                 confirmation panel. -->
+            <p class="score-label">Add entry</p>
+            <p id="actions-status" class="muted" hidden></p>
+            <div id="action-buttons" class="action-buttons"></div>
+
+            <form id="custom-entry-form" autocomplete="off">
+              <div class="row">
+                <input
+                  type="text"
+                  id="custom-comment"
+                  placeholder="Comment…"
+                  aria-label="Comment for a custom entry"
+                  spellcheck="false"
+                />
+                <!-- step="any" allows fractions; a number input's value is always a
+                     dot-decimal string, so it parses the same in every locale.
+                     The native spinner is dropped in styles.css and replaced by the
+                     buttons below, which cannot be done to the browser's own. They are
+                     out of the tab order, exactly as the native ones are: the input
+                     already answers the up and down keys. -->
+                <div class="stepper">
+                  <input
+                    type="number"
+                    id="custom-value"
+                    step="any"
+                    placeholder="Value"
+                    aria-label="Value for a custom entry"
+                    class="value-input"
+                  />
+                  <span class="stepper-buttons">
+                    <button
+                      type="button"
+                      id="custom-value-up"
+                      class="stepper-button stepper-up"
+                      tabindex="-1"
+                      aria-label="Increase value"
+                    ></button>
+                    <button
+                      type="button"
+                      id="custom-value-down"
+                      class="stepper-button stepper-down"
+                      tabindex="-1"
+                      aria-label="Decrease value"
+                    ></button>
+                  </span>
+                </div>
+                <button type="submit" id="custom-add" class="primary">Add</button>
+              </div>
+            </form>
+
+            <!-- Nothing is written until this is confirmed. role="alert" so a screen
+                 reader hears it appear, since it is what a button click produces. -->
+            <div id="entry-confirm" class="confirm" role="alert" hidden>
+              <p id="entry-confirm-text"></p>
+              <p class="row">
+                <button type="button" id="entry-confirm-add" class="primary">Add entry</button>
+                <button type="button" id="entry-confirm-cancel" class="link-button">
+                  Cancel
+                </button>
+              </p>
+            </div>
+            <p id="entry-status" class="muted" hidden></p>
+
             <!-- The entries the score is the sum of. Column headings live here rather
-                 than being read from the sheet's own row 2: what the three columns mean
+                 than being read from the sheet's own row 2: what the four columns mean
                  is already fixed by HISTORY_RANGE, so reading them would only add a way
                  for the two to disagree. -->
             <p class="score-label">History</p>
@@ -127,6 +193,7 @@
                 <thead>
                   <tr>
                     <th scope="col" class="col-date">Date</th>
+                    <th scope="col" class="col-author">Author</th>
                     <th scope="col" class="col-comment">Comment</th>
                     <th scope="col" class="col-value">Value</th>
                   </tr>
