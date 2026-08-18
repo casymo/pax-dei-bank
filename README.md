@@ -37,12 +37,32 @@ sheet itself (the cell named by `SCORE_CELL`). Entries are added in Google Sheet
 the "Open in Google Sheets" link — the page only reads the score, so a freshly created
 sheet always shows `0`.
 
+### Score colour
+
+The score is tinted by its value, along a ramp spanning `SCORE_MIN` to `SCORE_MAX`:
+green at the top, the ordinary text colour at zero, and orange at the halfway point
+down to red at the bottom. Values outside the range clamp to the end colour.
+
+Zero is the plain text colour rather than white, because white digits are invisible on
+the light scheme's near-white background. In light mode that makes the ramp run
+near-black → vivid green; in dark mode, off-white → green.
+
+The ramp's end colours are CSS variables (`--score-pos`, `--score-mid`, `--score-neg`,
+one set per colour scheme) and the mixing is done by `color-mix` in `styles.css`, with
+`app.js` only supplying the position. That is deliberate: the colour then follows an
+OS light/dark switch without the score having to be re-read.
+
+This is also why `readCreditScore` asks Sheets for `UNFORMATTED_VALUE` — the default
+gives Sheets' own rendering (`1,240`), which cannot be turned back into a number without
+guessing at the locale's separators. The consequence is that display formatting is the
+page's (`Intl.NumberFormat`), not the sheet's, so custom cell formats are not mirrored.
+
 ## Files
 
 | File | Responsibility |
 |---|---|
 | `index.html` | Single page; screens and the two columns' panes are hidden sections |
-| `config.js` | The four configuration values |
+| `config.js` | The four identifiers plus the score-colour range |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
 | `api.js` | Drive and Sheets calls, normalised errors |
 | `app.js` | State machine and DOM wiring |

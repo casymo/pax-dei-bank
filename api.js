@@ -128,13 +128,23 @@ export function compareByName(a, b) {
   return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
 }
 
-// The credit score, read from the score cell as Sheets itself formats it.
+// The credit score, read from the score cell as a number.
+//
+// UNFORMATTED_VALUE is what makes the colour ramp in app.js possible: the default
+// FORMATTED_VALUE hands back Sheets' own rendering ("1,240"), and turning that back
+// into a number means guessing which of the separators is the decimal one. The page
+// formats the number for display itself instead.
+//
+// null covers both an empty cell and a formula error — Sheets returns "#REF!" as a
+// string, which must not be mistaken for a score.
 export async function readCreditScore(spreadsheetId) {
+  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
   const url =
     `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}` +
-    `/values/${encodeURIComponent(CONFIG.SCORE_CELL)}`;
+    `/values/${encodeURIComponent(CONFIG.SCORE_CELL)}?${params}`;
   const data = await apiFetch(url);
-  return data.values?.[0]?.[0] ?? '';
+  const raw = data.values?.[0]?.[0];
+  return typeof raw === 'number' ? raw : null;
 }
 
 export async function createFromTemplate(name) {

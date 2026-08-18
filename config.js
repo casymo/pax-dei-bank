@@ -20,12 +20,24 @@ export const CONFIG = {
   // Cell holding the credit score, i.e. the SUM formula over the value column.
   // Unqualified (no "Tab!" prefix) means the first tab.
   SCORE_CELL: 'A1',
+
+  // Score values the colour ramp spans. Anything beyond either end clamps to that
+  // end's colour. The negative half turns orange at the midpoint before reaching red
+  // at MIN.
+  SCORE_MIN: -10,
+  SCORE_MAX: 10,
 };
+
+// The identifiers that have to be filled in by hand. Listed explicitly rather than
+// derived from CONFIG: the check exists to catch "somebody forgot to paste an ID",
+// which does not apply to the numeric ramp bounds — those have working defaults, and
+// treating every entry as a required string would report them as missing.
+const REQUIRED_STRING_KEYS = ['CLIENT_ID', 'FOLDER_ID', 'TEMPLATE_ID', 'SCORE_CELL'];
 
 // Returns the names of any config entries that are still blank, so the app can say
 // so plainly instead of firing a request that is guaranteed to fail.
 export function missingConfigKeys() {
-  return Object.entries(CONFIG)
-    .filter(([, value]) => typeof value !== 'string' || value.trim() === '')
-    .map(([key]) => key);
+  return REQUIRED_STRING_KEYS.filter(
+    (key) => typeof CONFIG[key] !== 'string' || CONFIG[key].trim() === '',
+  );
 }

@@ -1,6 +1,6 @@
 // UI state machine and DOM wiring.
 
-import { missingConfigKeys } from './config.js';
+import { CONFIG, missingConfigKeys } from './config.js';
 import * as auth from './auth.js';
 import * as api from './api.js';
 import { ApiError } from './api.js';
@@ -13,6 +13,11 @@ const SCREENS = ['config', 'signin', 'checking', 'denied', 'app'];
 // the right while the list stays put on the left.
 const LEFT_PANES = ['busy', 'no-match', 'list'];
 const RIGHT_PANES = ['placeholder', 'detail'];
+
+// The score arrives as a raw number now (see readCreditScore), so the page does its own
+// formatting. One instance, not one per read: constructing an Intl formatter is the
+// expensive part.
+const scoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 // Every spreadsheet in the folder, fetched once when the app opens. Filtering runs
 // against this cache, so typing costs nothing.
@@ -190,17 +195,60 @@ async function showDetail(file) {
   await loadCreditScore(file.id);
 }
 
+// Where a score sits on the colour ramp: neutral ink at zero, saturating towards green
+// up to SCORE_MAX, and through orange at the halfway point to red down to SCORE_MIN.
+//
+// Returns a pair of theme variables and how far between them, rather than a colour,
+// because the anchors differ per colour scheme — leaving the actual mix to CSS is what
+// lets the score follow a light/dark switch without recomputing anything here. null
+// means "no tint at all", which covers both zero and an unreadable score.
+function rampFor(score) {
+  if (score === null || !Number.isFinite(score) || score === 0) return null;
+
+  if (score > 0) {
+    // A misconfigured non-positive MAX cannot be divided by; treat any positive score
+    // as fully saturated rather than producing NaN or a negative fraction.
+    const t = CONFIG.SCORE_MAX > 0 ? Math.min(score / CONFIG.SCORE_MAX, 1) : 1;
+    return { from: '--fg', to: '--score-pos', t };
+  }
+
+  const t = CONFIG.SCORE_MIN < 0 ? Math.min(score / CONFIG.SCORE_MIN, 1) : 1;
+  // Orange is a waypoint, not an endpoint, so the negative half is two segments.
+  return t <= 0.5
+    ? { from: '--fg', to: '--score-mid', t: t * 2 }
+    : { from: '--score-mid', to: '--score-neg', t: (t - 0.5) * 2 };
+}
+
+const RAMP_PROPS = ['--score-from', '--score-to', '--score-t'];
+
+function paintScore(node, score) {
+  const ramp = rampFor(score);
+  if (!ramp) {
+    // Removing the properties falls back to the plain --fg declaration in styles.css,
+    // which is what zero and an unreadable score should both look like.
+    for (const prop of RAMP_PROPS) node.style.removeProperty(prop);
+    return;
+  }
+  node.style.setProperty('--score-from', `var(${ramp.from})`);
+  node.style.setProperty('--score-to', `var(${ramp.to})`);
+  node.style.setProperty('--score-t', `${ramp.t * 100}%`);
+}
+
 async function loadCreditScore(spreadsheetId) {
   const scoreNode = el('detail-score');
   const hint = el('detail-empty-hint');
   scoreNode.textContent = '…';
+  // Clear the tint up front, so the previous sheet's colour is not left sitting under
+  // the placeholder — or under the em dash if this read fails.
+  paintScore(scoreNode, null);
   hint.hidden = true;
 
   try {
-    const value = String(await api.readCreditScore(spreadsheetId)).trim();
-    scoreNode.textContent = value === '' ? '—' : value;
+    const value = await api.readCreditScore(spreadsheetId);
+    scoreNode.textContent = value === null ? '—' : scoreFormat.format(value);
+    paintScore(scoreNode, value);
     // A brand-new sheet always scores zero, because entries are added in Sheets.
-    hint.hidden = !(value === '' || value === '0');
+    hint.hidden = !(value === null || value === 0);
   } catch (error) {
     scoreNode.textContent = '—';
     handleFailure(error);

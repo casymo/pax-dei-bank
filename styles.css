@@ -6,6 +6,14 @@
   --accent: #5b6f4a;
   --accent-fg: #ffffff;
   --error: #8c2f22;
+
+  /* Ends of the credit-score ramp. Zero is --fg, so these only need to be legible
+     against --bg at full strength; app.js mixes them towards --fg for values in
+     between. Per-scheme, because a green dark enough for light paper turns muddy on a
+     dark background. */
+  --score-pos: #1f7a34;
+  --score-mid: #b8620f;
+  --score-neg: #a8271a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -17,6 +25,10 @@
     --accent: #8fa87a;
     --accent-fg: #16150f;
     --error: #e59a8d;
+
+    --score-pos: #74c47c;
+    --score-mid: #dd9243;
+    --score-neg: #e5695c;
   }
 }
 
@@ -180,6 +192,20 @@ a:focus-visible {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+
+  /* The colour is a mix of two theme anchors, positioned by app.js. Doing the mixing
+     here rather than computing an rgb() in JS is what lets the colour follow a
+     light/dark switch without re-reading the score.
+
+     Flat fallback first, for browsers without color-mix. With the three properties
+     unset — a score of zero, or one that could not be read — this mixes --fg into
+     --fg, i.e. no tint. */
+  color: var(--fg);
+  color: color-mix(
+    in oklab,
+    var(--score-to, var(--fg)) var(--score-t, 0%),
+    var(--score-from, var(--fg))
+  );
 }
 
 .list-header {
