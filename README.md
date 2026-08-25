@@ -4,7 +4,7 @@ A static page, hosted on GitHub Pages, that lets authorised Google accounts look
 or create a Google Sheet in one shared Drive folder, read that sheet's credit score,
 and add entries to it.
 
-Live at <https://pcosel.github.io/pax-dei-bank/>.
+Live at <https://casymo.github.io/pax-dei-bank/>.
 
 ## How it works
 
