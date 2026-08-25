@@ -23,16 +23,16 @@ const PRODUCTION = {
   CUSTOMERS: {
     // The "Customers" subfolder of the bank folder, holding a spreadsheet per customer.
     // Taken from drive.google.com/drive/folders/<FOLDER_ID>
-    FOLDER_ID: '1l89fuFG4X-9rfyk3xREJwZY6mFwuK9CD',
+    FOLDER_ID: '1vRJaeuZjMIJ3R7DpQEYzTjw8UZjEu5nA',
 
     // The customer template new sheets are copied from, itself inside FOLDER_ID. Taken
     // from docs.google.com/spreadsheets/d/<TEMPLATE_ID>/edit
-    TEMPLATE_ID: '1COTxRspErgRNbPAumbkSYjA86aSdD6Xsx9wmmO9KfVs',
+    TEMPLATE_ID: '18nASXBWkyF-LD7ps-XzHfiXcBN5d_EDFPfmPK2ALyWs',
 
     // Spreadsheet holding the predefined credit actions, one per button in the detail
     // view. Addressed by ID, so it can live anywhere; putting it inside FOLDER_ID is the
     // obvious choice, and like the template it is then kept out of the customer list.
-    CREDIT_ACTIONS_ID: '1mJ49RFVv8LWVzDAfstPT89IgPA2O5Qmp8CBgpwSzsuI',
+    CREDIT_ACTIONS_ID: '1bmmsVeYviGg6dPjwxC9XNKzr6TbYskGL1i4Fo0-q8qQ',
 
     // Rows 2 and down of the credit actions sheet's first tab: label, comment, value. Row
     // 1 is its header. Open-ended for the same reason as HISTORY_RANGE.
@@ -76,10 +76,10 @@ const PRODUCTION = {
   LOANS: {
     // The "Loans" subfolder of the bank folder, holding a spreadsheet per loan.
     // Taken from drive.google.com/drive/folders/<FOLDER_ID>
-    FOLDER_ID: '',
+    FOLDER_ID: '1e2b_Mg41JBBdP5XH59pkmeuCiIsQFw_L',
 
     // The loan template new loan sheets are copied from, itself inside FOLDER_ID.
-    TEMPLATE_ID: '',
+    TEMPLATE_ID: '15l6eBcYiImJSR6DQALofMmbPBqlaNUxsb8yIEdidnc4',
 
     // Row 2 of a loan sheet's "Information" tab: issued date, issuer, loanee, principal
     // amount, interest rate. A fixed single row, not open-ended like the ranges above — a
