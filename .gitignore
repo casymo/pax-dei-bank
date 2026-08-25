@@ -3,3 +3,4 @@
 # setup, and committing it would point everyone else's local run at that folder.
 # `config.local.example.js` is the tracked template; this pattern does not match it.
 config.local.js
+/.claude/worktrees
