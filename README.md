@@ -1,8 +1,8 @@
 # Pax Dei Bank
 
 A static page, hosted on GitHub Pages, that lets authorised Google accounts look up
-or create a Google Sheet in one shared Drive folder, read that sheet's credit score,
-and add entries to it.
+or create a customer's Google Sheet in one shared Drive folder, read that customer's
+credit score, and add entries to it.
 
 Live at <https://casymo.github.io/pax-dei-bank/>.
 
@@ -19,9 +19,9 @@ is a secret; all of it is readable in page source by design.
 Flow:
 
 1. Sign in with Google.
-2. The page reads the configured folder's metadata. If that fails, the account is not
+2. The page reads the Customers folder's metadata. If that fails, the account is not
    authorised and only a "no access" message is shown.
-3. The folder's spreadsheets are listed once, alphabetically. Typing in the input
+3. The folder's customer sheets are listed once, alphabetically. Typing in the input
    filters that list by case-insensitive substring, with no further Drive requests.
 4. Clicking a name shows that sheet's credit score and its entry history in the
    right-hand column, with the list still on screen on the left, so you can move between
@@ -34,14 +34,37 @@ The app screen is a two-column grid that collapses to a single stacked column be
 `52rem`; the other screens (sign-in, no-access, not-configured) stay at the narrower
 reading measure.
 
+### Drive layout
+
+```
+Bank folder                       shared with the users' group, Editor
+└── Customers                     CUSTOMERS.FOLDER_ID
+    ├── Customer Template         CUSTOMERS.TEMPLATE_ID
+    ├── Credit Actions            CUSTOMERS.CREDIT_ACTIONS_ID
+    └── one spreadsheet per customer
+```
+
+One spreadsheet per customer, in a `Customers` subfolder rather than loose in the bank
+folder, so that the systems tracked *about* a customer stay separable — credit is the only
+one so far, loans and deposits are expected next.
+
+`CUSTOMERS.FOLDER_ID` has to name `Customers` itself, not the folder above it: the listing
+query is `'<FOLDER_ID>' in parents`, which matches **direct children only**. Pointed one
+level up it returns an empty list rather than an error.
+
+The template and the actions sheet are ordinary spreadsheets in the same folder, and are
+kept out of the customer list by ID — so both can be renamed or moved in Drive without a
+config change. Only `FOLDER_ID` is positional.
+
 The credit score is the sum of the value column, computed by a `SUM` formula in the
-sheet itself (the cell named by `SCORE_CELL`). The page never writes it — appending an
-entry makes the sheet recompute it, and the reload that follows the append is what shows
-the new total.
+sheet itself (the cell named by `CUSTOMERS.SCORE_CELL`). The page never writes it —
+appending an entry makes the sheet recompute it, and the reload that follows the append is
+what shows the new total.
 
 ### Score colour
 
-The score is tinted by its value, along a ramp spanning `SCORE_MIN` to `SCORE_MAX`:
+The score is tinted by its value, along a ramp spanning `CUSTOMERS.SCORE_MIN` to
+`CUSTOMERS.SCORE_MAX`:
 green at the top, the ordinary text colour at zero, and orange at the halfway point
 down to red at the bottom. Values outside the range clamp to the end colour.
 
@@ -61,8 +84,9 @@ page's (`Intl.NumberFormat`), not the sheet's, so custom cell formats are not mi
 
 ## History
 
-Under the score, the entries it is the sum of: `HISTORY_RANGE` (`A3:D`, open-ended) — a
-date/time in column A, the author in B, a comment in C, the value in D. Everything is
+Under the score, the entries it is the sum of: `CUSTOMERS.HISTORY_RANGE` (`A3:D`,
+open-ended) — a date/time in column A, the author in B, a comment in C, the value in D.
+Everything is
 fetched in a single `values:batchGet` alongside the score, and the table scrolls inside a
 capped box rather than lengthening the page.
 
@@ -87,9 +111,9 @@ whose entries happen to cancel out is not told it is empty.
 
 ## Adding entries
 
-The detail view can append a row. The routine ones come from **predefined actions** kept
-in their own spreadsheet (`ACTIONS_ID`), one per row of `ACTIONS_RANGE` (`A2:C`,
-open-ended, row 1 being its header):
+The detail view can append a row. The routine ones come from **predefined credit actions**
+kept in their own spreadsheet (`CUSTOMERS.CREDIT_ACTIONS_ID`, "Credit Actions"), one per
+row of `CUSTOMERS.CREDIT_ACTIONS_RANGE` (`A2:C`, open-ended, row 1 being its header):
 
 | | A (Label) | B (Comment) | C (Value) |
 |---|---|---|---|
@@ -139,7 +163,7 @@ their append fails with a permission message and writes nothing.
 | File | Responsibility |
 |---|---|
 | `index.html` | Single page; screens and the two columns' panes are hidden sections |
-| `config.js` | The production identifiers, the score-colour range, the history and actions ranges; merges local overrides |
+| `config.js` | The `CUSTOMERS` block — production identifiers, score-colour range, history and credit-actions ranges; merges local overrides |
 | `config.local.example.js` | Template for a developer's own `config.local.js` (gitignored, loopback-only). See [Development config](#development-config) |
 | `.gitignore` | Keeps `config.local.js` out of the repo |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
@@ -173,9 +197,10 @@ at a folder of your own:
 cp config.local.example.js config.local.js
 ```
 
-then paste your own `FOLDER_ID`, `TEMPLATE_ID` and `ACTIONS_ID` into it. Until they are
-filled in the page shows the "Not configured" screen naming the blank ones, rather than
-quietly falling back to production.
+then paste your own `FOLDER_ID`, `TEMPLATE_ID` and `CREDIT_ACTIONS_ID` into it. The shape
+mirrors `config.js` — the keys go **inside a `CUSTOMERS` block**, not at the top level.
+Until they are filled in the page shows the "Not configured" screen naming the blank ones
+(dotted, `CUSTOMERS.FOLDER_ID`), rather than quietly falling back to production.
 
 `config.local.js` is gitignored — it is one developer's setup, not a secret. `config.js`
 keeps the production values, and only those three Drive identifiers can be overridden;
@@ -187,14 +212,16 @@ Reaching your dev server over a LAN address is therefore not development — and
 would fail there anyway, the origin not being registered.
 
 Which config is in force is reported on the console (`Pax Dei Bank: …`) on every local
-load. A `config.local.js` naming a key that is not overridable — most likely a misspelling
-of one that is — is refused **whole**, and the page shows "Not configured". Skipping just
-the bad key would be worse: a production `FOLDER_ID` beside a dev `TEMPLATE_ID` means
-creating a sheet copies the dev template into the production folder.
+load. A `config.local.js` naming a key that is not overridable is refused **whole**, and
+the page shows "Not configured". That covers both levels: a stray top-level key — most
+often a file still written flat, from before the `CUSTOMERS` block existed — and a
+misspelling inside the block. Skipping just the bad key would be worse: a production
+`FOLDER_ID` beside a dev `TEMPLATE_ID` means creating a sheet copies the dev template into
+the production folder.
 
-The dev folder needs the same contents as the production one: a template spreadsheet and an
-actions spreadsheet inside it. See [Google Cloud setup](#google-cloud-setup) step 5; no new
-OAuth client is needed.
+The dev folder needs the same contents as the production one: a `Customers` subfolder with
+a copy of the customer template and a credit actions spreadsheet inside it. See
+[Google Cloud setup](#google-cloud-setup) step 5; no new OAuth client is needed.
 
 ## Google Cloud setup
 
@@ -225,28 +252,34 @@ Already done for the current deployment; recorded here so it can be reproduced.
    `https://pcosel.github.io` and `http://localhost:8000`. Note there is no
    `/pax-dei-bank` path — origins do not carry one. Leave redirect URIs empty; the
    GIS token flow does not use them. No API key is needed.
-5. **Drive folder** — share with **Editor** access, ideally to a Google Group so user
-   changes never require a code change. Editor rather than Viewer is what lets people add
-   entries from the page.
+5. **Drive folders** — a bank folder shared with **Editor** access, ideally to a Google
+   Group so user changes never require a code change. Editor rather than Viewer is what
+   lets people add entries from the page. Inside it, a subfolder named **`Customers`**,
+   which is what `CUSTOMERS.FOLDER_ID` names — see [Drive layout](#drive-layout) for why,
+   and for why it must be the subfolder's ID and not the bank folder's. A subfolder
+   inherits the parent's sharing, so the group does not have to be added again.
 
-   The template spreadsheet lives inside the folder, single tab, columns
+   **Customer Template** lives inside `Customers`: single tab, columns
    `Date/Time | Author | Comment | Value`, with the `SUM` formula in the cell named by
-   `SCORE_CELL` over an open-ended range (`D3:D`) so new rows are counted automatically.
-   Format column A as *Date time* and column D as a number, so rows typed by hand match
-   what the page writes.
+   `CUSTOMERS.SCORE_CELL` over an open-ended range (`D3:D`) so new rows are counted
+   automatically. Format column A as *Date time* and column D as a number, so rows typed
+   by hand match what the page writes.
 
-   The actions spreadsheet (`ACTIONS_ID`) is an ordinary spreadsheet, most conveniently in
-   the same folder — it is addressed by ID, and both it and the template are filtered out
-   of the sheet list. Its layout is in [Adding entries](#adding-entries). Read access is
-   enough.
+   **Credit Actions** (`CUSTOMERS.CREDIT_ACTIONS_ID`) is an ordinary spreadsheet, most
+   conveniently in the same folder — it is addressed by ID, and both it and the template
+   are filtered out of the customer list, also by ID, so either can be renamed freely. Its
+   layout is in [Adding entries](#adding-entries). Read access is enough.
 
    Because the folder is in My Drive rather than a Shared Drive, a sheet created by
-   user X is **owned by X** and counts against X's storage quota.
+   user X is **owned by X** and counts against X's storage quota. That also constrains
+   *moving* sheets between folders: Drive can refuse to let you move a file you do not
+   own, in which case its owner has to move it.
 
-   A **development folder** is set up exactly the same way: a folder with a copy of the
-   template and an actions spreadsheet inside it, shared with Editor access to whoever
-   tests. It needs **no new OAuth client** — `http://localhost:8000` is already an
-   authorised origin on the existing one, which is why `CLIENT_ID` is not among the
-   values [`config.local.js`](#development-config) can override.
+   A **development folder** is set up exactly the same way: a folder with a `Customers`
+   subfolder holding a copy of the template and a credit actions spreadsheet, shared with
+   Editor access to whoever tests. It needs **no new OAuth client** —
+   `http://localhost:8000` is already an authorised origin on the existing one, which is
+   why `CLIENT_ID` is not among the values
+   [`config.local.js`](#development-config) can override.
 6. **GitHub Pages** — **Settings → Pages → Source: Deploy from a branch**, `main` /
    root. The source cannot be set until the repo has a branch.

@@ -1,6 +1,6 @@
 // Drive and Sheets REST calls, plus normalised errors.
 
-import { CONFIG } from './config.js';
+import { CUSTOMERS } from './config.js';
 import { getToken, refreshToken } from './auth.js';
 
 const DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -65,7 +65,7 @@ async function apiFetch(url, options = {}, alreadyRetried = false) {
   throw classify(response.status, body?.error?.message);
 }
 
-// The authorisation gate: can this account see the configured folder at all?
+// The authorisation gate: can this account see the Customers folder at all?
 //
 // Drive answers 404 both for "does not exist" and for "exists but you have no
 // access" — that is deliberate information hiding on Google's part, so the two
@@ -76,21 +76,27 @@ export async function probeFolder() {
     supportsAllDrives: 'true',
   });
   const folder = await apiFetch(
-    `${DRIVE}/files/${encodeURIComponent(CONFIG.FOLDER_ID)}?${params}`,
+    `${DRIVE}/files/${encodeURIComponent(CUSTOMERS.FOLDER_ID)}?${params}`,
   );
 
   if (folder.mimeType !== FOLDER_MIME) {
-    throw new ApiError('not-folder', 'The configured FOLDER_ID does not point at a Drive folder.');
+    throw new ApiError(
+      'not-folder',
+      'The configured CUSTOMERS.FOLDER_ID does not point at a Drive folder.',
+    );
   }
   return folder;
 }
 
-// Every spreadsheet in the folder, template excluded, sorted by name. Fetched once
-// when the app opens; the search box filters the result client-side (see
-// filterByName in app.js for why the filtering does not happen in the query).
+// Every customer sheet in the Customers folder, the two machinery sheets excluded, sorted
+// by name. Fetched once when the app opens; the search box filters the result client-side
+// (see filterByName in app.js for why the filtering does not happen in the query).
+//
+// `in parents` matches direct children only, so FOLDER_ID has to name the Customers
+// folder itself — pointed at the folder above it, this comes back empty.
 export async function listSpreadsheets() {
   const query = [
-    `'${CONFIG.FOLDER_ID}' in parents`,
+    `'${CUSTOMERS.FOLDER_ID}' in parents`,
     `mimeType='${SPREADSHEET_MIME}'`,
     'trashed=false',
   ].join(' and ');
@@ -114,9 +120,10 @@ export async function listSpreadsheets() {
     pageToken = page.nextPageToken;
   } while (pageToken);
 
-  // The template and the actions sheet are machinery, not somebody's account, so neither
-  // belongs in the list — even though both are ordinary spreadsheets in the folder.
-  const hidden = new Set([CONFIG.TEMPLATE_ID, CONFIG.ACTIONS_ID]);
+  // The customer template and the credit actions sheet are machinery, not somebody's
+  // account, so neither belongs in the list — even though both are ordinary spreadsheets
+  // in the folder. Matched by ID, so renaming either in Drive changes nothing here.
+  const hidden = new Set([CUSTOMERS.TEMPLATE_ID, CUSTOMERS.CREDIT_ACTIONS_ID]);
   return files.filter((file) => !hidden.has(file.id)).sort(compareByName);
 }
 
@@ -143,8 +150,8 @@ export function compareByName(a, b) {
 // for a range that holds nothing.
 export async function readSheetData(spreadsheetId) {
   const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
-  params.append('ranges', CONFIG.SCORE_CELL);
-  params.append('ranges', CONFIG.HISTORY_RANGE);
+  params.append('ranges', CUSTOMERS.SCORE_CELL);
+  params.append('ranges', CUSTOMERS.HISTORY_RANGE);
 
   const data = await apiFetch(
     `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params}`,
@@ -195,17 +202,17 @@ export function compareByDateDesc(a, b) {
   return b.date - a.date;
 }
 
-// The predefined actions behind the buttons in the detail view, in sheet order — that
-// order is what decides button order, so it is deliberately not re-sorted here.
+// The predefined credit actions behind the buttons in the detail view, in sheet order —
+// that order is what decides button order, so it is deliberately not re-sorted here.
 //
 // UNFORMATTED_VALUE for the same reason readSheetData needs it: the value has to come
 // back as a number. Formatted, "-2" would be a string and every action would look like
 // the "somebody typed it as text" case below.
-export async function readActions() {
+export async function readCreditActions() {
   const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
   const data = await apiFetch(
-    `${SHEETS}/spreadsheets/${encodeURIComponent(CONFIG.ACTIONS_ID)}/values/` +
-      `${encodeURIComponent(CONFIG.ACTIONS_RANGE)}?${params}`,
+    `${SHEETS}/spreadsheets/${encodeURIComponent(CUSTOMERS.CREDIT_ACTIONS_ID)}/values/` +
+      `${encodeURIComponent(CUSTOMERS.CREDIT_ACTIONS_RANGE)}?${params}`,
   );
 
   return (data.values ?? [])
@@ -267,7 +274,7 @@ export async function appendEntry(spreadsheetId, { author, comment, value }) {
 
   return apiFetch(
     `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/` +
-      `${encodeURIComponent(CONFIG.HISTORY_RANGE)}:append?${params}`,
+      `${encodeURIComponent(CUSTOMERS.HISTORY_RANGE)}:append?${params}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -284,9 +291,11 @@ export async function createFromTemplate(name) {
     fields: 'id,name,webViewLink',
     supportsAllDrives: 'true',
   });
-  return apiFetch(`${DRIVE}/files/${encodeURIComponent(CONFIG.TEMPLATE_ID)}/copy?${params}`, {
+  return apiFetch(`${DRIVE}/files/${encodeURIComponent(CUSTOMERS.TEMPLATE_ID)}/copy?${params}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, parents: [CONFIG.FOLDER_ID] }),
+    // Named explicitly: a copy with no parents lands in the copier's My Drive root, where
+    // the listing above would never see it.
+    body: JSON.stringify({ name, parents: [CUSTOMERS.FOLDER_ID] }),
   });
 }

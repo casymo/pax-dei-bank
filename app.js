@@ -1,6 +1,6 @@
 // UI state machine and DOM wiring.
 
-import { CONFIG, missingConfigKeys } from './config.js';
+import { CUSTOMERS, missingConfigKeys } from './config.js';
 import * as auth from './auth.js';
 import * as api from './api.js';
 import { ApiError } from './api.js';
@@ -50,16 +50,16 @@ function formatSigned(value) {
   return value > 0 ? `+${scoreFormat.format(value)}` : scoreFormat.format(value);
 }
 
-// Every spreadsheet in the folder, fetched once when the app opens. Filtering runs
-// against this cache, so typing costs nothing.
+// Every customer sheet in the Customers folder, fetched once when the app opens. Filtering
+// runs against this cache, so typing costs nothing.
 let files = [];
 let matches = [];
 let term = '';
 // Which sheet the right column is showing, so the list can mark it as current.
 let selectedId = null;
 
-// The predefined actions, read once when the app opens: the set does not depend on which
-// sheet is open, so the buttons are built once rather than on every selection.
+// The predefined credit actions, read once when the app opens: the set does not depend on
+// which customer is open, so the buttons are built once rather than on every selection.
 let actions = [];
 // The entry waiting for confirmation, or null. Carries the sheet it was raised against,
 // so a click cannot be confirmed onto whatever sheet happens to be open by then.
@@ -255,11 +255,11 @@ function rampFor(score) {
   if (score > 0) {
     // A misconfigured non-positive MAX cannot be divided by; treat any positive score
     // as fully saturated rather than producing NaN or a negative fraction.
-    const t = CONFIG.SCORE_MAX > 0 ? Math.min(score / CONFIG.SCORE_MAX, 1) : 1;
+    const t = CUSTOMERS.SCORE_MAX > 0 ? Math.min(score / CUSTOMERS.SCORE_MAX, 1) : 1;
     return { from: '--fg', to: '--score-pos', t };
   }
 
-  const t = CONFIG.SCORE_MIN < 0 ? Math.min(score / CONFIG.SCORE_MIN, 1) : 1;
+  const t = CUSTOMERS.SCORE_MIN < 0 ? Math.min(score / CUSTOMERS.SCORE_MIN, 1) : 1;
   // Orange is a waypoint, not an endpoint, so the negative half is two segments.
   return t <= 0.5
     ? { from: '--fg', to: '--score-mid', t: t * 2 }
@@ -418,7 +418,7 @@ async function loadActions() {
   setActionsStatus('Loading actions…');
 
   try {
-    actions = await api.readActions();
+    actions = await api.readCreditActions();
   } catch {
     actions = [];
     setActionsStatus('The predefined actions could not be loaded.');
@@ -558,7 +558,7 @@ function renderMatches() {
 
   const empty = el('list-empty');
   empty.hidden = files.length > 0;
-  empty.textContent = 'No sheets in this folder yet. Type a name to create one.';
+  empty.textContent = 'No customer sheets in this folder yet. Type a name to create one.';
 
   const list = el('match-list');
   list.textContent = '';
