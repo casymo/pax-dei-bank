@@ -20,7 +20,10 @@
       <!-- Screen: a config value is blank -->
       <section id="screen-config" hidden>
         <h1>Not configured</h1>
-        <p>These values are still missing from <code>config.js</code>:</p>
+        <!-- No file named on purpose: the value may be missing from config.js or from a
+             local config.local.js, and naming the wrong one sends you to edit the
+             production identifiers. -->
+        <p>These values are still missing from your configuration:</p>
         <ul id="config-missing-list"></ul>
       </section>
 

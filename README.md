@@ -139,7 +139,9 @@ their append fails with a permission message and writes nothing.
 | File | Responsibility |
 |---|---|
 | `index.html` | Single page; screens and the two columns' panes are hidden sections |
-| `config.js` | The identifiers, the score-colour range, the history and actions ranges |
+| `config.js` | The production identifiers, the score-colour range, the history and actions ranges; merges local overrides |
+| `config.local.example.js` | Template for a developer's own `config.local.js` (gitignored, loopback-only). See [Development config](#development-config) |
+| `.gitignore` | Keeps `config.local.js` out of the repo |
 | `auth.js` | GIS token client, in-memory token, sign-in/out, silent re-grant |
 | `api.js` | Drive and Sheets calls, normalised errors |
 | `app.js` | State machine and DOM wiring |
@@ -160,6 +162,39 @@ python -m http.server 8000
 
 Then open <http://localhost:8000>. Keep the port at 8000; it is registered as an
 authorised JavaScript origin.
+
+### Development config
+
+A local run **talks to the production folder** unless you tell it otherwise, so creating a
+sheet or adding an entry while testing lands in the folder people actually use. To point it
+at a folder of your own:
+
+```sh
+cp config.local.example.js config.local.js
+```
+
+then paste your own `FOLDER_ID`, `TEMPLATE_ID` and `ACTIONS_ID` into it. Until they are
+filled in the page shows the "Not configured" screen naming the blank ones, rather than
+quietly falling back to production.
+
+`config.local.js` is gitignored — it is one developer's setup, not a secret. `config.js`
+keeps the production values, and only those three Drive identifiers can be overridden;
+`CLIENT_ID`, `SCORE_CELL`, the ramp bounds and the two ranges stay shared. The file is
+requested **only when the page is on a loopback host** (`localhost`, `127.0.0.1`, `[::1]`),
+so the deployed site never asks for it and cannot 404 on it. That check is an allowlist:
+any other origin gets the production config, which is the direction that fails safe.
+Reaching your dev server over a LAN address is therefore not development — and sign-in
+would fail there anyway, the origin not being registered.
+
+Which config is in force is reported on the console (`Pax Dei Bank: …`) on every local
+load. A `config.local.js` naming a key that is not overridable — most likely a misspelling
+of one that is — is refused **whole**, and the page shows "Not configured". Skipping just
+the bad key would be worse: a production `FOLDER_ID` beside a dev `TEMPLATE_ID` means
+creating a sheet copies the dev template into the production folder.
+
+The dev folder needs the same contents as the production one: a template spreadsheet and an
+actions spreadsheet inside it. See [Google Cloud setup](#google-cloud-setup) step 5; no new
+OAuth client is needed.
 
 ## Google Cloud setup
 
@@ -207,5 +242,11 @@ Already done for the current deployment; recorded here so it can be reproduced.
 
    Because the folder is in My Drive rather than a Shared Drive, a sheet created by
    user X is **owned by X** and counts against X's storage quota.
+
+   A **development folder** is set up exactly the same way: a folder with a copy of the
+   template and an actions spreadsheet inside it, shared with Editor access to whoever
+   tests. It needs **no new OAuth client** — `http://localhost:8000` is already an
+   authorised origin on the existing one, which is why `CLIENT_ID` is not among the
+   values [`config.local.js`](#development-config) can override.
 6. **GitHub Pages** — **Settings → Pages → Source: Deploy from a branch**, `main` /
    root. The source cannot be set until the repo has a branch.
