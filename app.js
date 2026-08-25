@@ -4,6 +4,7 @@ import { CUSTOMERS, missingConfigKeys } from './config.js';
 import * as auth from './auth.js';
 import * as api from './api.js';
 import { ApiError } from './api.js';
+import { newId } from './ids.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -57,6 +58,9 @@ let matches = [];
 let term = '';
 // Which sheet the right column is showing, so the list can mark it as current.
 let selectedId = null;
+// Its name, kept here rather than read back off the heading when needed: it is written into
+// a loan sheet as the loanee, and a value that gets written should not come from the DOM.
+let selectedName = '';
 
 // The predefined credit actions, read once when the app opens: the set does not depend on
 // which customer is open, so the buttons are built once rather than on every selection.
@@ -64,6 +68,13 @@ let actions = [];
 // The entry waiting for confirmation, or null. Carries the sheet it was raised against,
 // so a click cannot be confirmed onto whatever sheet happens to be open by then.
 let pendingEntry = null;
+// The same, for a loan. Carries the customer's name as well, since that is written into the
+// loan sheet and must be the name that was on screen when the button was pressed.
+let pendingLoan = null;
+// Whether the open customer's sheet has a Loans tab. Tracked rather than left to the Add
+// button's disabled state: a disabled default button suppresses implicit submission in
+// current browsers, but that is a thin thing to rest a write on.
+let loansTabPresent = false;
 
 function showScreen(name) {
   for (const screen of SCREENS) {
@@ -132,6 +143,8 @@ async function enterApp() {
   showScreen('app');
   // Signing in as somebody else must not leave the previous account's sheet on screen.
   selectedId = null;
+  selectedName = '';
+  loansTabPresent = false;
   showRight('placeholder');
   el('search-input').focus();
   // Not awaited: the actions are only needed once a sheet is open, and the list is what
@@ -213,8 +226,11 @@ function signOut() {
   actions = [];
   term = '';
   selectedId = null;
+  selectedName = '';
+  loansTabPresent = false;
   el('search-input').value = '';
   resetEntry();
+  resetLoan();
   el('action-buttons').textContent = '';
   showRight('placeholder');
   clearError();
@@ -223,10 +239,13 @@ function signOut() {
 
 async function showDetail(file) {
   selectedId = file.id;
+  selectedName = file.name;
   showRight('detail');
   // A confirmation raised against the previous sheet must not survive into this one, and
-  // a comment typed for one account has no business being pre-filled for another.
+  // a comment typed for one account has no business being pre-filled for another. The same
+  // goes for a half-filled loan.
   resetEntry();
+  resetLoan();
   el('detail-name').textContent = file.name;
   el('detail-link').href =
     file.webViewLink ?? `https://docs.google.com/spreadsheets/d/${file.id}/edit`;
@@ -337,6 +356,65 @@ function renderHistory(rows) {
   box.scrollTop = 0;
 }
 
+// A message in place of the loan list, for loading, for a failed read, and for a customer
+// sheet that has no Loans tab at all.
+function setLoansStatus(message) {
+  const status = el('loans-status');
+  status.textContent = message ?? '';
+  status.hidden = message === null;
+}
+
+// null means the sheet has no Loans tab — one from before loans existed, which has to have
+// one added by hand. Adding is disabled there rather than left to fail: the loan sheet would
+// be created and then have nowhere to be recorded.
+function renderLoans(loans) {
+  const list = el('loan-list');
+  const count = el('loans-count');
+  list.textContent = '';
+
+  if (loans === null) {
+    setLoansStatus('This sheet has no Loans tab yet, so loans cannot be added to it.');
+    count.hidden = true;
+    // Hidden rather than left empty: the list carries its own margins, which would sit there
+    // as a gap under the message.
+    list.hidden = true;
+    loansTabPresent = false;
+    el('loan-add').disabled = true;
+    return;
+  }
+
+  setLoansStatus(loans.length === 0 ? 'No loans yet.' : null);
+  count.textContent = `${loans.length} ${loans.length === 1 ? 'loan' : 'loans'}`;
+  count.hidden = loans.length === 0;
+  list.hidden = loans.length === 0;
+  loansTabPresent = true;
+  el('loan-add').disabled = false;
+
+  const fragment = document.createDocumentFragment();
+  for (const loan of loans) {
+    // A row with a file id is a link; one without was typed by hand and has nothing to
+    // open, so it is the same chip without the anchor.
+    const node = document.createElement(loan.fileId === '' ? 'span' : 'a');
+    node.className = 'action loan';
+    // Ids come out of the sheet, so they are only ever set as text.
+    node.textContent = loan.id;
+
+    if (loan.fileId === '') {
+      node.classList.add('loan-unlinked');
+      node.title = 'No file id on the Loans tab, so this loan cannot be opened from here.';
+    } else {
+      node.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(loan.fileId)}/edit`;
+      node.target = '_blank';
+      node.rel = 'noopener noreferrer';
+    }
+
+    const item = document.createElement('li');
+    item.append(node);
+    fragment.append(item);
+  }
+  list.append(fragment);
+}
+
 async function loadSheetData(spreadsheetId) {
   const scoreNode = el('detail-score');
   const hint = el('detail-empty-hint');
@@ -351,8 +429,17 @@ async function loadSheetData(spreadsheetId) {
   el('history-rows').textContent = '';
   setHistoryStatus('Loading…');
 
+  // Disabled until the read comes back, because whether this sheet even has a Loans tab is
+  // one of the things it answers.
+  el('loan-list').textContent = '';
+  el('loan-list').hidden = true;
+  el('loans-count').hidden = true;
+  loansTabPresent = false;
+  el('loan-add').disabled = true;
+  setLoansStatus('Loading…');
+
   try {
-    const { score, history } = await api.readSheetData(spreadsheetId);
+    const { score, history, loans } = await api.readSheetData(spreadsheetId);
     // Clicking through the list faster than Sheets answers would otherwise let an older
     // response paint over a newer one — which matters more now that a whole table rides
     // on it than it did for a single number.
@@ -370,10 +457,14 @@ async function loadSheetData(spreadsheetId) {
     // Driven by the rows rather than by the score: a sheet whose entries happen to sum to
     // zero does have entries, and used to be told it had none.
     hint.hidden = history.length > 0;
+
+    renderLoans(loans);
   } catch (error) {
     if (spreadsheetId !== selectedId) return;
     scoreNode.textContent = '—';
     setHistoryStatus('The history could not be read.');
+    // Left disabled: a loan raised now could not be recorded either.
+    setLoansStatus('The loans could not be read.');
     handleFailure(error);
   }
 }
@@ -470,6 +561,9 @@ function requestEntry(comment, value) {
   // guards the state, not the user.
   if (selectedId === null) return;
 
+  // See requestLoan: one confirmation on screen at a time.
+  cancelLoan();
+
   pendingEntry = { spreadsheetId: selectedId, comment: trimmed, value };
   el('entry-confirm-text').textContent =
     `Add “${trimmed}” (${formatSigned(value)}) to ${el('detail-name').textContent}?`;
@@ -517,6 +611,173 @@ async function confirmEntry() {
     add.disabled = false;
     cancel.disabled = false;
   }
+}
+
+function setAddLoanStatus(message) {
+  const status = el('add-loan-status');
+  status.textContent = message ?? '';
+  status.hidden = message === null;
+}
+
+// The loan counterparts of cancelEntry and resetEntry, and split for the same reason:
+// cancelling a confirmation leaves the figures in place to be adjusted, where a written
+// loan or a different customer taking over the column should not.
+function cancelLoan() {
+  pendingLoan = null;
+  el('loan-confirm').hidden = true;
+  setAddLoanStatus(null);
+}
+
+// Deliberately leaves the Add button and loansTabPresent alone: those describe the sheet
+// that is open, not the form, and the read is what owns them. Disabling here would strand
+// the button after a failed write that says "try again".
+function resetLoan() {
+  cancelLoan();
+  el('loan-principal').value = '';
+  el('loan-rate').value = '';
+}
+
+// Validate, then ask — the same funnel requestEntry is, and nothing is written here either.
+function requestLoan(principal, rate) {
+  clearError();
+
+  if (!Number.isFinite(principal) || principal <= 0) {
+    setAddLoanStatus('Enter a principal amount greater than zero.');
+    return;
+  }
+  // Zero is allowed: an interest-free loan is still a loan. Negative is not — money owed
+  // the other way is a deposit, which will get a folder of its own.
+  if (!Number.isFinite(rate) || rate < 0) {
+    setAddLoanStatus('Enter an interest rate of zero or more.');
+    return;
+  }
+  // As in requestEntry, this guards the state rather than the user: the form only exists
+  // inside the detail pane.
+  if (selectedId === null) return;
+  // Whereas this one does guard the user, if only against a browser that submits a form
+  // whose default button is disabled. Creating the loan sheet would succeed and then have
+  // nowhere to be recorded.
+  if (!loansTabPresent) {
+    setAddLoanStatus('This sheet has no Loans tab yet, so loans cannot be added to it.');
+    return;
+  }
+
+  // One confirmation on screen at a time. An entry waiting to be accepted has nothing to do
+  // with the loan now being raised, and two panels asking "are you sure" is not a state
+  // worth having.
+  cancelEntry();
+
+  pendingLoan = { spreadsheetId: selectedId, customerName: selectedName, principal, rate };
+  el('loan-confirm-text').textContent =
+    `Add a loan of ${scoreFormat.format(principal)} at ${scoreFormat.format(rate)}% ` +
+    `to ${selectedName}?`;
+  setAddLoanStatus(null);
+  el('loan-confirm').hidden = false;
+  el('loan-confirm-add').focus();
+}
+
+// Three writes, and the order is the load-bearing part — see the comment above the second
+// one. Only the first of them can be retried by pressing the button again.
+async function confirmLoan() {
+  if (pendingLoan === null) return;
+  // As in confirmEntry: showDetail already clears this when the column changes, and writing
+  // a loan against the wrong person is bad enough to be worth checking twice.
+  if (pendingLoan.spreadsheetId !== selectedId) {
+    cancelLoan();
+    return;
+  }
+
+  const { spreadsheetId, customerName, principal, rate } = pendingLoan;
+  const add = el('loan-confirm-add');
+  const cancel = el('loan-confirm-cancel');
+
+  clearError();
+  add.disabled = true;
+  cancel.disabled = true;
+  setAddLoanStatus('Creating the loan sheet…');
+
+  // Minted here rather than inside api.js: the same string has to go into the file's name,
+  // into the customer's Loans tab and into both failure messages below, and reading it back
+  // off the created file would be trusting Drive to hand back what it was given.
+  const loanId = newId('L');
+  let created;
+
+  try {
+    created = await api.createLoanFromTemplate(loanId);
+  } catch (error) {
+    // Nothing exists yet, so this is the one step that can simply be pressed again. The
+    // confirmation stays up for exactly that reason.
+    setAddLoanStatus(null);
+    handleFailure(error);
+    return;
+  } finally {
+    add.disabled = false;
+    cancel.disabled = false;
+  }
+
+  // A file exists from here on, so the confirmation comes down whatever happens next:
+  // pressing "Add loan" again would write a second loan, not retry this one.
+  resetLoan();
+  setAddLoanStatus(`Recording loan ${loanId}…`);
+
+  // Recorded on the customer's sheet before the figures are written into the loan's own,
+  // because that is the order whose halfway states are useful. Stopped here, what is left is
+  // an empty spreadsheet nobody has been told about, which can be deleted and the whole
+  // thing retried. Stopped after, the loan is already in the list below, one click away from
+  // being finished by hand. The other order leaves a filled-in loan sheet that nothing
+  // points at, and re-linking that means copying a file id out of a URL.
+  //
+  // Both failures report through showError rather than handleFailure, so that the id of a
+  // half-written loan survives on screen. The cost is losing the bounce to the sign-in
+  // screen on an expired token, which the next request produces anyway.
+  try {
+    await api.linkLoan(spreadsheetId, { loanId, fileId: created.id });
+  } catch (error) {
+    setAddLoanStatus(null);
+    showError(
+      `Loan ${loanId} was created in the Loans folder but could not be recorded on ` +
+        `${customerName}'s Loans tab, so nothing was written into it either. Delete it ` +
+        `there and try again. (${error.message})`,
+    );
+    return;
+  }
+
+  try {
+    await api.writeLoanInfo(created.id, {
+      // As in confirmEntry: only ever absent if the userinfo call failed, and a loan with a
+      // blank issuer is still worth more than a refused one.
+      issuer: auth.getEmail() ?? '',
+      loanee: customerName,
+      principal,
+      rate,
+    });
+  } catch (error) {
+    showError(
+      `Loan ${loanId} was recorded on ${customerName}'s sheet, but its own details could ` +
+        `not be written. Open it from the list below and fill the row in by hand. ` +
+        `(${error.message})`,
+    );
+  }
+
+  setAddLoanStatus(null);
+  // Re-read either way: the loan is on the customer's tab now, so it belongs in the list
+  // whether or not its own row was written.
+  //
+  // Unless the selection moved on over those three round trips — loadSheetData blanks the
+  // column before it checks whose data came back, so calling it for a sheet nobody is
+  // looking at any more would wipe whatever is now on screen and then bail.
+  if (spreadsheetId === selectedId) await loadSheetData(spreadsheetId);
+}
+
+function submitNewLoan() {
+  const principal = el('loan-principal').value.trim();
+  const rate = el('loan-rate').value.trim();
+  // An empty number input reads back as '', and Number('') is 0 — which would offer to
+  // confirm a loan of nothing at no interest. NaN routes both to the validation messages.
+  requestLoan(
+    principal === '' ? Number.NaN : Number(principal),
+    rate === '' ? Number.NaN : Number(rate),
+  );
 }
 
 // How much one press of a stepper button, or of an arrow key in the field, moves the
@@ -602,7 +863,7 @@ async function create() {
       return;
     }
 
-    const created = await api.createFromTemplate(term);
+    const created = await api.createCustomerFromTemplate(term);
     // Splice the new sheet into the cache so the list shows it without another round
     // trip. applyFilter has to run before showDetail: it turns the left column back
     // from "Creating…" into the list, which is what lets showDetail highlight the row.
@@ -658,6 +919,14 @@ async function boot() {
   });
   el('entry-confirm-add').addEventListener('click', () => void confirmEntry());
   el('entry-confirm-cancel').addEventListener('click', cancelEntry);
+  // Same reasoning as the two forms above: an unhandled submit reloads the page, which here
+  // costs a re-auth.
+  el('add-loan-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitNewLoan();
+  });
+  el('loan-confirm-add').addEventListener('click', () => void confirmLoan());
+  el('loan-confirm-cancel').addEventListener('click', cancelLoan);
 
   const missing = missingConfigKeys();
   if (missing.length > 0) {
