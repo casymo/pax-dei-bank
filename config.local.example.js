@@ -1,6 +1,6 @@
 // Development overrides — a template. Copy this file to `config.local.js` and fill in
-// the identifiers of a Customers folder of your own, so that testing does not create
-// sheets and write history rows in the production folder.
+// the identifiers of Customers and Loans folders of your own, so that testing does not
+// create sheets and write history rows in the production folders.
 //
 //   cp config.local.example.js config.local.js
 //
@@ -12,12 +12,12 @@
 // which ones are still missing — so a fresh copy says what it needs rather than falling
 // back to the production folder behind your back.
 //
-// The shape mirrors `config.js`: keys go inside a CUSTOMERS block, and only these three
-// can be set. Any other key — most likely a misspelling of one of them, or a file still
-// written flat from before the CUSTOMERS block existed — makes the whole file be refused,
-// on the grounds that a half-applied override mixes the two folders. In particular there
-// is no CLIENT_ID here: http://localhost:8000 is already an authorised origin on the
-// production OAuth client. See README, "Running locally".
+// The shape mirrors `config.js`: keys go inside the block for their system, and only these
+// five can be set. Any other key — most likely a misspelling of one of them, or a Loans
+// identifier put in the CUSTOMERS block — makes the whole file be refused, on the grounds
+// that a half-applied override mixes the two folders. In particular there is no CLIENT_ID
+// here: http://localhost:8000 is already an authorised origin on the production OAuth
+// client. See README, "Running locally".
 
 export const OVERRIDES = {
   CUSTOMERS: {
@@ -31,5 +31,13 @@ export const OVERRIDES = {
 
     // The predefined credit actions spreadsheet for this folder.
     CREDIT_ACTIONS_ID: '',
+  },
+
+  LOANS: {
+    // Your own "Loans" folder, beside the Customers folder above.
+    FOLDER_ID: '',
+
+    // A copy of the production loan template, inside that folder.
+    TEMPLATE_ID: '',
   },
 };

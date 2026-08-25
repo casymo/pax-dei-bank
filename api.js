@@ -1,6 +1,6 @@
 // Drive and Sheets REST calls, plus normalised errors.
 
-import { CUSTOMERS } from './config.js';
+import { CUSTOMERS, LOANS } from './config.js';
 import { getToken, refreshToken } from './auth.js';
 
 const DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -138,9 +138,10 @@ export function compareByName(a, b) {
   return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
 }
 
-// The credit score and the entry history behind it, in one request.
+// One batchGet, unpacked into the three things a detail view is made of: the credit score,
+// the entry history behind it, and the customer's loans.
 //
-// UNFORMATTED_VALUE serves both, which is why they can share a request at all. The
+// UNFORMATTED_VALUE serves all three, which is why they can share a request at all. The
 // default FORMATTED_VALUE hands back Sheets' own rendering — "1,240" for the score, and
 // a locale-formatted string for a date, whose field order cannot be recovered without
 // guessing. Unformatted, the score is a number and a date cell is a Sheets serial
@@ -148,15 +149,14 @@ export function compareByName(a, b) {
 //
 // batchGet returns valueRanges in the order the ranges were given, omitting `values`
 // for a range that holds nothing.
-export async function readSheetData(spreadsheetId) {
+async function readRanges(spreadsheetId, ranges) {
   const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
-  params.append('ranges', CUSTOMERS.SCORE_CELL);
-  params.append('ranges', CUSTOMERS.HISTORY_RANGE);
+  for (const range of ranges) params.append('ranges', range);
 
   const data = await apiFetch(
     `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params}`,
   );
-  const [scoreRange, historyRange] = data.valueRanges ?? [];
+  const [scoreRange, historyRange, loansRange] = data.valueRanges ?? [];
 
   // null covers an empty cell and a formula error alike — Sheets returns "#REF!" as a
   // string, which must not be mistaken for a score.
@@ -165,7 +165,30 @@ export async function readSheetData(spreadsheetId) {
   return {
     score: typeof rawScore === 'number' ? rawScore : null,
     history: toHistory(historyRange?.values ?? []),
+    loans: toLoans(loansRange?.values ?? []),
   };
+}
+
+// One request when the sheet has a Loans tab, two when it does not.
+//
+// The customer sheets that predate loans have no such tab, and batchGet refuses the whole
+// request over one range it cannot resolve — so asking for the Loans range unconditionally
+// would take the score and the history down with it on every one of those sheets. Reading
+// again without it is what keeps them working until the tab is added by hand.
+//
+// Keyed off the status rather than the message text: LOANS_RANGE is the only range here
+// that names a tab, so a 400 can only be about that one, and Google's wording is not a
+// contract. `loans: null` then means "no Loans tab", which app.js has to tell apart from
+// an empty [] — one is a sheet to go and fix, the other a customer with no loans yet.
+export async function readSheetData(spreadsheetId) {
+  const ranges = [CUSTOMERS.SCORE_CELL, CUSTOMERS.HISTORY_RANGE, CUSTOMERS.LOANS_RANGE];
+  try {
+    return await readRanges(spreadsheetId, ranges);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 400) throw error;
+    const data = await readRanges(spreadsheetId, ranges.slice(0, 2));
+    return { ...data, loans: null };
+  }
 }
 
 // Sheets omits trailing empty rows entirely, returns [] for a blank row in the middle,
@@ -191,6 +214,25 @@ function toHistory(rows) {
         row.value !== null,
     )
     .sort(compareByDateDesc);
+}
+
+// The loans on a customer's Loans tab: the id, and the file id that makes it a link.
+//
+// Every field optional for the same reasons as in toHistory — Sheets omits trailing empty
+// rows, hands back [] for a blank row in the middle, and shortens a row whose trailing
+// cells are empty. A row with no id is nothing at all; a row with an id but no file id was
+// typed by hand, and app.js shows it as text rather than as a link to nowhere.
+//
+// Deliberately not sorted. The tab is only ever appended to, so its own order is already
+// chronological, and with no date column there is nothing else to order by — leaving it
+// alone means the list in the app and the rows in the sheet read the same way.
+function toLoans(rows) {
+  return rows
+    .map(([id, fileId]) => ({
+      id: String(id ?? '').trim(),
+      fileId: String(fileId ?? '').trim(),
+    }))
+    .filter((loan) => loan.id !== '');
 }
 
 // Newest first. A row whose date cell is not a real date has nothing to order by, so it
@@ -231,18 +273,26 @@ export async function readCreditActions() {
     .filter((action) => action.label !== '' && typeof action.value === 'number');
 }
 
-// A timestamp Sheets parses the same way everywhere, built from local clock parts.
+const pad = (part) => String(part).padStart(2, '0');
+
+// A date Sheets parses the same way everywhere, built from local clock parts.
 //
 // ISO order is the only unambiguous shape: anything with slashes is read day-first or
 // month-first depending on the spreadsheet's locale. Local rather than UTC on purpose —
 // app.js prints a serial back as a naive wall-clock reading (see formatSerialDate), so
-// the row shows the time the person actually clicked. The cost is that two people in
+// the cell shows the day the person actually clicked. The cost is that two people in
 // different zones stamp differently; stamping UTC would instead shift the clock for
 // everyone.
+function localDate(now = new Date()) {
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+// The same, with a time of day. Written where the *moment* matters — a history entry says
+// when it was added, where a loan's issued date is a day and would only pick up a spurious
+// 00:00:00 from being given one.
 function localTimestamp(now = new Date()) {
-  const pad = (part) => String(part).padStart(2, '0');
   return (
-    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ` +
+    `${localDate(now)} ` +
     `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
   );
 }
@@ -286,16 +336,76 @@ export async function appendEntry(spreadsheetId, { author, comment, value }) {
   );
 }
 
-export async function createFromTemplate(name) {
+// Copies a template into the folder it belongs to. There are two templates now, so which
+// one is a parameter rather than something the function name has to carry.
+async function copyTemplate(templateId, folderId, name) {
   const params = new URLSearchParams({
     fields: 'id,name,webViewLink',
     supportsAllDrives: 'true',
   });
-  return apiFetch(`${DRIVE}/files/${encodeURIComponent(CUSTOMERS.TEMPLATE_ID)}/copy?${params}`, {
+  return apiFetch(`${DRIVE}/files/${encodeURIComponent(templateId)}/copy?${params}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // Named explicitly: a copy with no parents lands in the copier's My Drive root, where
     // the listing above would never see it.
-    body: JSON.stringify({ name, parents: [CUSTOMERS.FOLDER_ID] }),
+    body: JSON.stringify({ name, parents: [folderId] }),
   });
+}
+
+export async function createCustomerFromTemplate(name) {
+  return copyTemplate(CUSTOMERS.TEMPLATE_ID, CUSTOMERS.FOLDER_ID, name);
+}
+
+// The loan sheet's name *is* its id, which is what lets the file be found in Drive by the
+// id a customer quotes. Nothing else identifies it, so the id is not written into the sheet
+// as well — two copies of the same fact would only give the file a way to disagree with
+// itself the first time somebody renames it.
+export async function createLoanFromTemplate(loanId) {
+  return copyTemplate(LOANS.TEMPLATE_ID, LOANS.FOLDER_ID, loanId);
+}
+
+// Records a loan on the customer's Loans tab: the id, and the file id that makes it a link.
+// The same append reasoning as appendEntry above, including why it is OVERWRITE — except
+// that this tab carries no formula, so only the open-endedness of the range is doing work.
+export async function linkLoan(customerSpreadsheetId, { loanId, fileId }) {
+  const params = new URLSearchParams({
+    valueInputOption: 'USER_ENTERED',
+    insertDataOption: 'OVERWRITE',
+  });
+
+  return apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(customerSpreadsheetId)}/values/` +
+      `${encodeURIComponent(CUSTOMERS.LOANS_RANGE)}:append?${params}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: [[loanId, fileId]] }),
+    },
+  );
+}
+
+// Fills in the one row a loan sheet has. An update rather than an append: the row is at a
+// fixed address, because a loan sheet describes exactly one loan.
+//
+// USER_ENTERED for the same reason as appendEntry — the issued date has to land in a real
+// date cell, and a loanee named "-Alice" has to be stopped from becoming a formula.
+//
+// The rate arrives as a percent, the way it was typed, and is stored as the fraction Sheets
+// expects behind a Percent-formatted cell: 5 in, 0.05 in the cell, "5.00%" on screen. Sent
+// as a JSON number, which leaves the column's own format alone — a string like "5%" would
+// instead impose one.
+export async function writeLoanInfo(spreadsheetId, { issuer, loanee, principal, rate }) {
+  const params = new URLSearchParams({ valueInputOption: 'USER_ENTERED' });
+
+  return apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/` +
+      `${encodeURIComponent(LOANS.INFO_RANGE)}?${params}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        values: [[localDate(), asText(issuer), asText(loanee), principal, rate / 100]],
+      }),
+    },
+  );
 }

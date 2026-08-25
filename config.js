@@ -15,9 +15,11 @@ const PRODUCTION = {
 
   // The customer sheets and the credit figures kept in them. One block so the config reads
   // the way the Drive folder is laid out — the "Customers" folder holds one spreadsheet per
-  // customer, plus the two machinery sheets below. Credit is the only system tracked so
-  // far; when loans and deposits arrive they get their own CREDIT_-style keys here, in the
-  // same customer sheets.
+  // customer, plus the two machinery sheets below.
+  //
+  // Loans turned out to want a folder of their own rather than more columns in here — see
+  // LOANS below. So what stays in this block is credit, plus the one range that links a
+  // customer across to their loans.
   CUSTOMERS: {
     // The "Customers" subfolder of the bank folder, holding a spreadsheet per customer.
     // Taken from drive.google.com/drive/folders/<FOLDER_ID>
@@ -50,6 +52,39 @@ const PRODUCTION = {
     // new rows are picked up without a config change. Rows 1-2 hold the score and the
     // sheet's own header row. Also the range new entries are appended to.
     HISTORY_RANGE: 'A3:D',
+
+    // Rows 2 and down of the customer sheet's "Loans" tab: a loan id, and the Drive file id
+    // of the loan sheet it names. Row 1 is its header. Also the range a new loan is
+    // appended to.
+    //
+    // The first range here that names its tab, because it is the first thing read from a
+    // tab other than the first one — so the "unqualified means the first tab" note on
+    // SCORE_CELL above no longer covers everything in this block. The quotes are Sheets'
+    // own syntax and are required.
+    //
+    // The file id is machinery, not duplicated data: it is what turns an id in this list
+    // into a link without a Drive lookup per loan.
+    LOANS_RANGE: "'Loans'!A2:B",
+  },
+
+  // The loan sheets, one spreadsheet per loan, in a "Loans" folder beside "Customers".
+  //
+  // A loan is its own file rather than more rows in the customer's sheet because it has a
+  // life of its own — a repayment history is expected next — and because its id is handed
+  // to the customer, who can then be shown that one file and nothing else. What ties the
+  // two together is CUSTOMERS.LOANS_RANGE above.
+  LOANS: {
+    // The "Loans" subfolder of the bank folder, holding a spreadsheet per loan.
+    // Taken from drive.google.com/drive/folders/<FOLDER_ID>
+    FOLDER_ID: '',
+
+    // The loan template new loan sheets are copied from, itself inside FOLDER_ID.
+    TEMPLATE_ID: '',
+
+    // Row 2 of a loan sheet's "Information" tab: issued date, issuer, loanee, principal
+    // amount, interest rate. A fixed single row, not open-ended like the ranges above — a
+    // loan sheet describes exactly one loan, so there is never a second row to read.
+    INFO_RANGE: "'Information'!A2:E2",
   },
 };
 
@@ -57,19 +92,25 @@ const PRODUCTION = {
 //
 // So that testing does not create sheets and write history rows in the folder people
 // actually use. A gitignored `config.local.js` next to this file may export an
-// `OVERRIDES` object naming a Customers folder of your own; copy it from
+// `OVERRIDES` object naming Customers and Loans folders of your own; copy it from
 // `config.local.example.js`. Without one, a local run talks to production.
 //
-// Only the three Drive identifiers can be overridden, and only inside CUSTOMERS.
+// Only the Drive identifiers can be overridden, and only inside the sections named here.
 // CLIENT_ID stays shared — http://localhost:8000 is already an authorised origin on the
 // production OAuth client, so a local run needs no client of its own. The ranges and ramp
-// bounds describe the template's layout, which a dev template is a copy of.
-const OVERRIDABLE_KEYS = ['FOLDER_ID', 'TEMPLATE_ID', 'CREDIT_ACTIONS_ID'];
+// bounds describe the templates' layout, which a dev template is a copy of.
+//
+// Listed per section rather than as one flat list of names, so that a LOANS block cannot
+// set CREDIT_ACTIONS_ID and be quietly accepted for it.
+const OVERRIDABLE_KEYS = {
+  CUSTOMERS: ['FOLDER_ID', 'TEMPLATE_ID', 'CREDIT_ACTIONS_ID'],
+  LOANS: ['FOLDER_ID', 'TEMPLATE_ID'],
+};
 
-// The only top-level key a local file may carry. Named rather than derived from
-// PRODUCTION so that CLIENT_ID cannot become overridable by accident, and so a second
-// system's block does not silently become overridable the day it is added.
-const OVERRIDABLE_SECTIONS = ['CUSTOMERS'];
+// The only top-level keys a local file may carry. Derived from the allowlist above, which
+// is itself written out by hand — so CLIENT_ID cannot become overridable by accident, and
+// a third system's block does not become overridable the day it is added to PRODUCTION.
+const OVERRIDABLE_SECTIONS = Object.keys(OVERRIDABLE_KEYS);
 
 // Loopback only, and by allowlist rather than "anything that is not the Pages host": an
 // origin nobody thought about then falls through to production, which is the direction
@@ -82,9 +123,17 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // A refused file blanks the identifiers rather than silently keeping production's — that
 // lands on the "Not configured" screen, which is the app declining to guess which folder
 // was meant.
+//
+// Every section, not just the one the bad key was in: blanking Customers while leaving
+// Loans on production is the mixed-folder state this function exists to prevent.
 function refuse(reason) {
   console.error(`Pax Dei Bank: ${reason} Ignoring the whole file.`);
-  return { CUSTOMERS: Object.fromEntries(OVERRIDABLE_KEYS.map((key) => [key, ''])) };
+  return Object.fromEntries(
+    Object.entries(OVERRIDABLE_KEYS).map(([section, keys]) => [
+      section,
+      Object.fromEntries(keys.map((key) => [key, ''])),
+    ]),
+  );
 }
 
 // Read the local file, or return nothing at all. Awaited at the top level on purpose:
@@ -108,11 +157,11 @@ async function loadLocalOverrides() {
     return {};
   }
 
-  // A key that is not overridable is almost always a misspelling of one that is, or a file
-  // still written flat from before the CUSTOMERS block existed. Skipping just the bad key
-  // leaves the worst of both folders: a production FOLDER_ID beside a dev TEMPLATE_ID
-  // means "create" copies the dev template straight into the production folder. So refuse
-  // the file whole, at both levels.
+  // A key that is not overridable is almost always a misspelling of one that is, a file
+  // still written flat from before the CUSTOMERS block existed, or a Loans identifier put
+  // in the wrong block. Skipping just the bad key leaves the worst of both folders: a
+  // production FOLDER_ID beside a dev TEMPLATE_ID means "create" copies the dev template
+  // straight into the production folder. So refuse the file whole, at both levels.
   const sections = Object.entries(module.OVERRIDES ?? {});
   const strayTop = sections
     .map(([key]) => key)
@@ -120,22 +169,45 @@ async function loadLocalOverrides() {
   if (strayTop.length > 0) {
     return refuse(
       `config.local.js sets ${strayTop.join(', ')} at the top level, where only ` +
-        `${OVERRIDABLE_SECTIONS.join(', ')} belongs. Keys go inside that block.`,
+        `${OVERRIDABLE_SECTIONS.join(' and ')} belong. Keys go inside one of those blocks.`,
     );
   }
 
   const overrides = {};
   const applied = [];
   for (const [section, values] of sections) {
-    const rejected = Object.keys(values ?? {}).filter((key) => !OVERRIDABLE_KEYS.includes(key));
+    const allowed = OVERRIDABLE_KEYS[section];
+    const rejected = Object.keys(values ?? {}).filter((key) => !allowed.includes(key));
     if (rejected.length > 0) {
       return refuse(
         `config.local.js sets ${section}.${rejected.join(`, ${section}.`)}, which cannot ` +
-          `be overridden. Only ${OVERRIDABLE_KEYS.join(', ')} can.`,
+          `be overridden. Inside ${section}, only ${allowed.join(', ')} can.`,
       );
     }
     overrides[section] = values ?? {};
     applied.push(...Object.keys(values ?? {}).map((key) => `${section}.${key}`));
+  }
+
+  // All of the identifiers or none of them. A file that names some and leaves the rest to
+  // production is the mixed-folder state again, in its worst form yet: a dev Loans folder
+  // beside a production Customers folder means adding a loan writes a row into a real
+  // customer's sheet. Setting a key to '' is the way to say "not filled in yet" — that
+  // reports on the "Not configured" screen instead of quietly falling through.
+  //
+  // An OVERRIDES with nothing in it at all stays fine: that is the documented way of
+  // keeping a local file around while pointing it at production.
+  if (applied.length > 0) {
+    const expected = OVERRIDABLE_SECTIONS.flatMap((section) =>
+      OVERRIDABLE_KEYS[section].map((key) => `${section}.${key}`),
+    );
+    const absent = expected.filter((key) => !applied.includes(key));
+    if (absent.length > 0) {
+      return refuse(
+        `config.local.js overrides some identifiers but does not mention ` +
+          `${absent.join(', ')}. Leaving those to production mixes the two setups; give ` +
+          `them a value, or '' if you have not made one yet.`,
+      );
+    }
   }
 
   console.info(
@@ -154,19 +226,24 @@ const LOCAL = await loadLocalOverrides();
 export const CONFIG = {
   ...PRODUCTION,
   CUSTOMERS: { ...PRODUCTION.CUSTOMERS, ...(LOCAL.CUSTOMERS ?? {}) },
+  LOANS: { ...PRODUCTION.LOANS, ...(LOCAL.LOANS ?? {}) },
 };
 
-// The same object as CONFIG.CUSTOMERS, exported on its own because nearly every call site
-// wants something out of it — `CUSTOMERS.FOLDER_ID` rather than `CONFIG.CUSTOMERS.FOLDER_ID`
-// at a dozen places in api.js.
+// The same objects as CONFIG.CUSTOMERS and CONFIG.LOANS, exported on their own because
+// nearly every call site wants something out of one of them — `CUSTOMERS.FOLDER_ID` rather
+// than `CONFIG.CUSTOMERS.FOLDER_ID` at a dozen places in api.js.
 export const CUSTOMERS = CONFIG.CUSTOMERS;
+export const LOANS = CONFIG.LOANS;
 
 // The identifiers that have to be filled in by hand. Listed explicitly rather than
 // derived from CONFIG: the check exists to catch "somebody forgot to paste an ID", which
-// does not apply to the ramp bounds or the history range — those ship with working
+// does not apply to the ramp bounds or any of the ranges — those ship with working
 // defaults, and inspecting every entry instead would report them as missing.
 const REQUIRED_TOP_LEVEL_KEYS = ['CLIENT_ID'];
-const REQUIRED_CUSTOMERS_KEYS = ['FOLDER_ID', 'TEMPLATE_ID', 'CREDIT_ACTIONS_ID', 'SCORE_CELL'];
+const REQUIRED_SECTION_KEYS = {
+  CUSTOMERS: ['FOLDER_ID', 'TEMPLATE_ID', 'CREDIT_ACTIONS_ID', 'SCORE_CELL'],
+  LOANS: ['FOLDER_ID', 'TEMPLATE_ID'],
+};
 
 function isBlank(value) {
   return typeof value !== 'string' || value.trim() === '';
@@ -181,8 +258,8 @@ function isBlank(value) {
 export function missingConfigKeys() {
   return [
     ...REQUIRED_TOP_LEVEL_KEYS.filter((key) => isBlank(CONFIG[key])),
-    ...REQUIRED_CUSTOMERS_KEYS.filter((key) => isBlank(CUSTOMERS[key])).map(
-      (key) => `CUSTOMERS.${key}`,
+    ...Object.entries(REQUIRED_SECTION_KEYS).flatMap(([section, keys]) =>
+      keys.filter((key) => isBlank(CONFIG[section][key])).map((key) => `${section}.${key}`),
     ),
   ];
 }
