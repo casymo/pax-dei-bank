@@ -29,8 +29,9 @@ Flow:
    copy the template under the typed name.
 5. Entries can be added from the detail view, either from a predefined action or as a
    free-form comment and value. See [Adding entries](#adding-entries).
-6. The same view lists the customer's loans and can issue another. A loan is a spreadsheet
-   of its own, in a `Loans` folder; the customer's sheet carries only its id. See
+6. The same view tabulates the customer's loans — id, issued date, issuer, principal and
+   rate — five at a time, and can issue another. A loan is a spreadsheet of its own, in a
+   `Loans` folder, so each row is a request of its own and they fill in as they arrive. See
    [Loans](#loans).
 
 The app screen is a two-column grid that collapses to a single stacked column below
@@ -62,9 +63,10 @@ level up it returns an empty list rather than an error.
 
 `LOANS.FOLDER_ID` carries no such constraint, because the Loans folder is **never listed** —
 only copied into. Finding a loan by its id would mean a Drive query per loan, so instead
-each loan's Drive file id is written next to its id on the customer's Loans tab, and the
-links are built from that. The trade is that a loan file moved or deleted in Drive leaves a
-link that 404s, which nothing detects.
+each loan's Drive file id is written next to its id on the customer's Loans tab, and both the
+links and the per-loan reads are addressed by that. The trade is that a loan file moved or
+deleted in Drive leaves a row pointing at nothing; that used to go undetected, and now shows
+as a "could not be read" row once the loan is on the page being shown.
 
 The templates and the actions sheet are ordinary spreadsheets in the same folders, and the
 customer list excludes its two by ID — so all three can be renamed or moved in Drive without
@@ -118,7 +120,9 @@ without knowing which field is the month. Two consequences:
 
 Every row is rendered — no paging or virtualising. That is fine into the high hundreds; a
 sheet with thousands of entries would pause visibly when selected, and the fix then is to
-render less, not to fetch less, since the fetch is one request either way.
+render less, not to fetch less, since the fetch is one request either way. The loans below
+are paged for the opposite reason: there the fetch is one request *per row*, so rendering
+fewer rows is what makes it cheaper. See [Loans](#loans).
 
 The "no entries yet" hint is driven by the row count, not by a score of zero, so a sheet
 whose entries happen to cancel out is not told it is empty.
@@ -208,6 +212,42 @@ page read again without that range, and the loans section says the tab is missin
 score and history still work. Adding is disabled there, because the loan sheet would be
 created and then have nowhere to be recorded. The fix is to add the tab to that sheet by
 hand.
+
+### Showing a loan
+
+The customer's tab is where the ids come from; everything else in the loans table comes out
+of each loan's own `Information` row, read by `readLoanInfo`. There is no batching that:
+`values:batchGet` is scoped to **one** spreadsheet, and every loan is a spreadsheet of its
+own, so **N loans is N requests**. Two consequences shape the section:
+
+- **Five loans per page** (`LOAN_PAGE_SIZE` in `app.js`), oldest first. The order is the
+  tab's own append order, left alone for the reason it always was — see `toLoans`. Turning a
+  page re-reads nothing off the customer's sheet, and a page already read is shown from
+  memory, so paging back costs no requests at all.
+- **Rows fill in one at a time.** The five ids and their links come straight out of the list
+  already read and are on screen immediately; each row's figures arrive when that row's own
+  request answers. Nothing waits for the slowest of the five.
+
+A row that has no figures says so in place of them: `Loading…`, `No file id on the Loans tab`
+for a row typed by hand, or `This loan could not be read` — with Google's own wording on the
+cell's tooltip — for a file that has been deleted, moved out of reach, or had its
+`Information` tab renamed. **One unreadable loan is one row**: it does not blank the section
+or disturb its neighbours, the same way a failed actions read does not take the entry form
+down with it. A loan whose sheet *was* read but whose row was never written — the state the
+third write failing leaves behind — shows an em dash per column rather than four blank cells.
+
+There is no Loanee column. The `Information` tab does carry one, and it is written, but the
+table is shown underneath the customer it names — so `readLoanInfo` reads past that cell
+rather than returning a column that would be the same name in every row.
+
+The figures are formatted by the page, not the sheet, for the same reason the score and the
+history are: the range is read `UNFORMATTED_VALUE`, so the issued date arrives as a Sheets
+serial (printed by the same `formatSerialDate` the history uses) and the rate as `0.05`,
+which `Intl.NumberFormat`'s `style: 'percent'` turns back into `5.00%`.
+
+Adding a loan jumps the table to the page holding it. In append order a new loan is on the
+*last* page, which is not the page you were looking at — and both of `confirmLoan`'s
+partial-failure messages promise it is in the list below.
 
 ### Loan ids
 

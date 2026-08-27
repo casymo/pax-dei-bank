@@ -409,3 +409,42 @@ export async function writeLoanInfo(spreadsheetId, { issuer, loanee, principal, 
     },
   );
 }
+
+// Reads back the one row writeLoanInfo above writes: what a loan actually is, as opposed to
+// the id and file id the customer's Loans tab carries.
+//
+// One request per loan, and there is no way around that — values:batchGet is scoped to a
+// single spreadsheet and every loan is a spreadsheet of its own, so it cannot be folded into
+// the customer's own read the way the Loans range is. That cost is what app.js paginates
+// against, and why it fills the rows in one at a time instead of awaiting the whole page.
+//
+// UNFORMATTED_VALUE for the same reason readRanges needs it: the issued date has to arrive
+// as a Sheets serial that formatSerialDate can print exactly, and the rate as the 0.05 the
+// cell holds rather than Sheets' own "5.00%" rendering.
+//
+// The loanee is read past rather than returned. It is the customer whose page this is shown
+// on, so a column repeating their name in every row says nothing — see the Loans section in
+// index.html.
+export async function readLoanInfo(spreadsheetId) {
+  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
+  const data = await apiFetch(
+    `${SHEETS}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/` +
+      `${encodeURIComponent(LOANS.INFO_RANGE)}?${params}`,
+  );
+
+  // Every field optional for the same reasons as in toHistory: Sheets shortens a row whose
+  // trailing cells are empty, and omits `values` altogether for a row that is blank — a
+  // loan sheet created but never filled in, which is a state confirmLoan can leave behind.
+  const [issued, issuer, , principal, rate] = data.values?.[0] ?? [];
+
+  return {
+    // A number is a real date cell. Anything else is text somebody typed, kept verbatim and
+    // shown as-is, exactly as toHistory treats its own date column.
+    issued: typeof issued === 'number' ? issued : null,
+    issuedText: typeof issued === 'number' ? '' : String(issued ?? ''),
+    issuer: String(issuer ?? ''),
+    principal: typeof principal === 'number' ? principal : null,
+    // The fraction behind the Percent-formatted cell — 0.05, not 5. app.js formats it back.
+    rate: typeof rate === 'number' ? rate : null,
+  };
+}

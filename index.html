@@ -208,12 +208,54 @@
             <!-- Loans. A system of its own, not more columns on the credit history: each
                  loan is a spreadsheet in the Loans folder, and this customer's "Loans" tab
                  holds the id of each one beside the Drive file id that links to it. Only
-                 the id is meant for the customer; the file id is how the list below turns
-                 into links without a Drive lookup per loan. -->
+                 the id is meant for the customer; the file id is how the rows below turn
+                 into links without a Drive lookup per loan.
+
+                 The id is all the customer's own sheet knows. Everything else in the table
+                 comes out of the loan's own "Information" tab, one request per row — which
+                 is why the table is paged, and why the rows fill in one at a time rather
+                 than together. There is no Loanee column: that tab does carry one, but it
+                 is the customer whose page this is, so it would be the same name in every
+                 row.
+
+                 Column headings live here rather than being read from the loan sheet's row
+                 1, for the same reason as the history's above: what the columns mean is
+                 already fixed by LOANS.INFO_RANGE.
+
+                 The box below scrolls sideways rather than down — a page is five rows, so
+                 there is no vertical overflow and no sticky heading to need — and it carries
+                 the same tabindex and role the history's box does, for the same reason: an
+                 overflow container is not keyboard-reachable on its own, and the links in
+                 the first column only scroll as far as themselves. -->
             <p class="section-label">Loans</p>
             <p id="loans-status" class="muted" hidden></p>
             <p id="loans-count" class="muted" hidden></p>
-            <ul id="loan-list" class="loan-list"></ul>
+            <div
+              class="loans-box"
+              id="loan-box"
+              tabindex="0"
+              role="region"
+              aria-label="Loans"
+              hidden
+            >
+              <table class="loans">
+                <thead>
+                  <tr>
+                    <th scope="col" class="col-loan-id">Loan ID</th>
+                    <th scope="col" class="col-date">Issued</th>
+                    <th scope="col" class="col-author">Issuer</th>
+                    <th scope="col" class="col-value">Principal</th>
+                    <th scope="col" class="col-value">Rate</th>
+                  </tr>
+                </thead>
+                <tbody id="loan-rows"></tbody>
+              </table>
+            </div>
+            <p class="row loan-pager" id="loan-pager" hidden>
+              <button type="button" id="loan-prev" class="link-button">‹ Prev</button>
+              <span id="loan-range" class="muted"></span>
+              <button type="button" id="loan-next" class="link-button">Next ›</button>
+            </p>
 
             <!-- Issued date, issuer and loanee are not asked for: they are the day, the
                  signed-in account and the open customer, all of which the page already

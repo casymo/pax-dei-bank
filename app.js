@@ -6,7 +6,21 @@ import * as api from './api.js';
 import { ApiError } from './api.js';
 import { newId } from './ids.js';
 
-const el = (id) => document.getElementById(id);
+// Throws rather than handing back null. Every caller reaches straight for a property, so a
+// missing id is fatal either way — but "Cannot set properties of null" does not say which
+// element, and on a page with no build step a missing one has essentially one cause: this
+// file and index.html are different versions, which is what a browser holding one of them
+// in cache produces after an edit to the other. So the message names both the id and that.
+const el = (id) => {
+  const node = document.getElementById(id);
+  if (node === null) {
+    throw new Error(
+      `index.html has no element with id "${id}". It and app.js are out of step — reload ` +
+        `with the cache bypassed (Ctrl+Shift+R).`,
+    );
+  }
+  return node;
+};
 
 const SCREENS = ['config', 'signin', 'checking', 'denied', 'app'];
 
@@ -19,6 +33,16 @@ const RIGHT_PANES = ['placeholder', 'detail'];
 // its own formatting. One instance each, not one per read: constructing an Intl formatter
 // is the expensive part.
 const scoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+// A loan's interest rate, which arrives as the fraction its Percent-formatted cell holds.
+// style: 'percent' does the ×100 itself, so 0.05 prints as "5.00%" — the same string the
+// sheet shows, and the mirror of the rate / 100 in writeLoanInfo. Both bounds fixed at two
+// digits so a column of rates lines up.
+const rateFormat = new Intl.NumberFormat(undefined, {
+  style: 'percent',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 // UTC on purpose. A Sheets serial number is a naive wall-clock reading in the
 // spreadsheet's own timezone; converting it as if it were UTC and formatting it back in
@@ -75,6 +99,30 @@ let pendingLoan = null;
 // button's disabled state: a disabled default button suppresses implicit submission in
 // current browsers, but that is a thin thing to rest a write on.
 let loansTabPresent = false;
+
+// How many loans are shown, and read, at a time. Small because each row on the page is a
+// request of its own against that loan's own spreadsheet (see api.readLoanInfo) — so this is
+// a request budget per page turn, not just how tall the table is allowed to get.
+const LOAN_PAGE_SIZE = 5;
+
+// The open customer's Loans tab: { id, fileId } per row, or null when the sheet has no such
+// tab. Held rather than passed straight through to the renderer, because turning a page has
+// to re-render from it without re-reading anything.
+let loans = [];
+// Which page of that list is on screen, zero-based.
+let loanPage = 0;
+// fileId -> { state: 'loading' | 'ready' | 'error', info, message }. What makes paging back to
+// a page already read cost nothing. Belongs to the open customer, so it is emptied by every
+// read of one — a Refresh is meant to fetch the figures again, not to show them from here.
+const loanInfo = new Map();
+// The rows of the page currently on screen, as { loan, tr }. An arriving read finds its own
+// row through this and patches that row alone: re-rendering the page around it would rebuild
+// the other four rows' links and drop focus out from under anyone tabbing through them.
+let loanRowsPage = [];
+// A loan id whose page should be opened by the next render, or null. Set after a loan is
+// added: the list is in the Loans tab's own append order, so a new loan is on the last page,
+// which is not the page you were looking at.
+let loanReveal = null;
 
 function showScreen(name) {
   for (const screen of SCREENS) {
@@ -144,7 +192,7 @@ async function enterApp() {
   // Signing in as somebody else must not leave the previous account's sheet on screen.
   selectedId = null;
   selectedName = '';
-  loansTabPresent = false;
+  resetLoansState();
   showRight('placeholder');
   el('search-input').focus();
   // Not awaited: the actions are only needed once a sheet is open, and the list is what
@@ -227,7 +275,7 @@ function signOut() {
   term = '';
   selectedId = null;
   selectedName = '';
-  loansTabPresent = false;
+  resetLoansState();
   el('search-input').value = '';
   resetEntry();
   resetLoan();
@@ -243,9 +291,11 @@ async function showDetail(file) {
   showRight('detail');
   // A confirmation raised against the previous sheet must not survive into this one, and
   // a comment typed for one account has no business being pre-filled for another. The same
-  // goes for a half-filled loan.
+  // goes for a half-filled loan — and for the loans read against whoever was here before,
+  // page number included: this customer's own list starts at its first page.
   resetEntry();
   resetLoan();
+  resetLoansState();
   el('detail-name').textContent = file.name;
   el('detail-link').href =
     file.webViewLink ?? `https://docs.google.com/spreadsheets/d/${file.id}/edit`;
@@ -309,13 +359,33 @@ function setHistoryStatus(message) {
   el('history-scroll').hidden = message !== null;
 }
 
+// The cell builder the history and the loans table share. `clip` hangs the text on an inner
+// span, which is what an ellipsised column needs: both tables are auto-layout, where a
+// max-width on the cell itself is only a suggestion the column-width algorithm may ignore.
+function appendCells(tr, cells) {
+  for (const { className, text, title, clip } of cells) {
+    const cell = document.createElement('td');
+    cell.className = className;
+    // Everything in either table comes out of a sheet, so it is only ever set as text.
+    if (clip) {
+      const inner = document.createElement('span');
+      inner.textContent = text;
+      cell.append(inner);
+    } else {
+      cell.textContent = text;
+    }
+    if (title) cell.title = title;
+    tr.append(cell);
+  }
+}
+
 function renderHistory(rows) {
   const body = el('history-rows');
   const fragment = document.createDocumentFragment();
 
   for (const row of rows) {
     const tr = document.createElement('tr');
-    const cells = [
+    appendCells(tr, [
       {
         className: 'col-date',
         text: row.date === null ? row.dateText : formatSerialDate(row.date),
@@ -326,21 +396,7 @@ function renderHistory(rows) {
       { className: 'col-author', text: row.author, title: row.author, clip: true },
       { className: 'col-comment', text: row.comment },
       { className: 'col-value', text: row.value === null ? '—' : scoreFormat.format(row.value) },
-    ];
-    for (const { className, text, title, clip } of cells) {
-      const cell = document.createElement('td');
-      cell.className = className;
-      // Comments and authors are user-controlled, so they are only ever set as text.
-      if (clip) {
-        const inner = document.createElement('span');
-        inner.textContent = text;
-        cell.append(inner);
-      } else {
-        cell.textContent = text;
-      }
-      if (title) cell.title = title;
-      tr.append(cell);
-    }
+    ]);
     fragment.append(tr);
   }
 
@@ -364,55 +420,240 @@ function setLoansStatus(message) {
   status.hidden = message === null;
 }
 
+// The loans state that belongs to whichever customer is open, rather than to the app: reset
+// when the detail column changes hands, alongside selectedId itself.
+function resetLoansState() {
+  loans = [];
+  loanPage = 0;
+  loanReveal = null;
+  loanInfo.clear();
+  loanRowsPage = [];
+  loansTabPresent = false;
+}
+
+// Both hidden together, and hidden rather than left empty: the box carries a border and the
+// pager a line of its own, either of which would otherwise stand there under the message as
+// an empty frame.
+function hideLoansTable() {
+  el('loan-rows').textContent = '';
+  el('loan-box').hidden = true;
+  el('loan-pager').hidden = true;
+  loanRowsPage = [];
+}
+
 // null means the sheet has no Loans tab — one from before loans existed, which has to have
 // one added by hand. Adding is disabled there rather than left to fail: the loan sheet would
 // be created and then have nowhere to be recorded.
-function renderLoans(loans) {
-  const list = el('loan-list');
+function renderLoans(list) {
+  loans = list;
   const count = el('loans-count');
-  list.textContent = '';
 
-  if (loans === null) {
+  if (list === null) {
     setLoansStatus('This sheet has no Loans tab yet, so loans cannot be added to it.');
     count.hidden = true;
-    // Hidden rather than left empty: the list carries its own margins, which would sit there
-    // as a gap under the message.
-    list.hidden = true;
+    hideLoansTable();
     loansTabPresent = false;
     el('loan-add').disabled = true;
     return;
   }
 
-  setLoansStatus(loans.length === 0 ? 'No loans yet.' : null);
-  count.textContent = `${loans.length} ${loans.length === 1 ? 'loan' : 'loans'}`;
-  count.hidden = loans.length === 0;
-  list.hidden = loans.length === 0;
+  setLoansStatus(list.length === 0 ? 'No loans yet.' : null);
+  count.textContent = `${list.length} ${list.length === 1 ? 'loan' : 'loans'}`;
+  count.hidden = list.length === 0;
   loansTabPresent = true;
   el('loan-add').disabled = false;
 
-  const fragment = document.createDocumentFragment();
-  for (const loan of loans) {
-    // A row with a file id is a link; one without was typed by hand and has nothing to
-    // open, so it is the same chip without the anchor.
-    const node = document.createElement(loan.fileId === '' ? 'span' : 'a');
-    node.className = 'action loan';
-    // Ids come out of the sheet, so they are only ever set as text.
-    node.textContent = loan.id;
-
-    if (loan.fileId === '') {
-      node.classList.add('loan-unlinked');
-      node.title = 'No file id on the Loans tab, so this loan cannot be opened from here.';
-    } else {
-      node.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(loan.fileId)}/edit`;
-      node.target = '_blank';
-      node.rel = 'noopener noreferrer';
-    }
-
-    const item = document.createElement('li');
-    item.append(node);
-    fragment.append(item);
+  if (list.length === 0) {
+    hideLoansTable();
+    return;
   }
-  list.append(fragment);
+
+  // Which page to land on. A just-added loan wins; otherwise stay where you were, clamped —
+  // a Refresh whose list came back shorter, or a customer whose tab has fewer pages than the
+  // one before, must not leave the table showing a page that no longer exists.
+  const lastPage = Math.ceil(list.length / LOAN_PAGE_SIZE) - 1;
+  const revealed = loanReveal === null ? -1 : list.findIndex((loan) => loan.id === loanReveal);
+  loanReveal = null;
+  loanPage = revealed >= 0 ? Math.floor(revealed / LOAN_PAGE_SIZE) : Math.min(loanPage, lastPage);
+
+  el('loan-box').hidden = false;
+  renderLoanPage();
+  loadLoanPage();
+}
+
+// What a row says while it has no figures to show. 'unlinked' is not a failure: the id is
+// real, its row on the Loans tab simply carries no file id to read anything from.
+const LOAN_NOTES = {
+  loading: 'Loading…',
+  error: 'This loan could not be read.',
+  unlinked: 'No file id on the Loans tab.',
+};
+
+// The id cell — the whole of what the customer's own sheet knows about the loan, and the link
+// out to the loan's sheet. The same reasoning as the chips this table replaced: a row with a
+// file id is a link, one without was typed by hand and has nothing to open.
+function loanIdCell(loan) {
+  const cell = document.createElement('td');
+  cell.className = 'col-loan-id';
+
+  const node = document.createElement(loan.fileId === '' ? 'span' : 'a');
+  // Ids come out of the sheet, so they are only ever set as text.
+  node.textContent = loan.id;
+
+  if (loan.fileId === '') {
+    node.className = 'loan-unlinked';
+    node.title = 'No file id on the Loans tab, so this loan cannot be opened from here.';
+  } else {
+    node.className = 'loan-link';
+    node.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(loan.fileId)}/edit`;
+    node.target = '_blank';
+    node.rel = 'noopener noreferrer';
+  }
+
+  cell.append(node);
+  return cell;
+}
+
+// Everything after the id cell, which is the part a loan's own read decides. Called once as
+// the page is built — where the loan is usually still loading — and again when that read
+// lands, so a row's waiting state and its filled state are built by one function.
+function fillLoanRow(tr, loan) {
+  while (tr.children.length > 1) tr.lastElementChild.remove();
+
+  const entry = loan.fileId === '' ? { state: 'unlinked' } : loanInfo.get(loan.fileId);
+
+  if (entry?.state !== 'ready') {
+    // One cell across all four figure columns: not one of them has a value to show, and four
+    // separate "Loading…"s would read as four separate facts.
+    const note = document.createElement('td');
+    note.className = 'loan-note';
+    note.colSpan = 4;
+    note.textContent = LOAN_NOTES[entry?.state ?? 'loading'];
+    // Google's own wording, which is too long for a cell but is the only thing that says
+    // whether this was a deleted file, a renamed Information tab or a permission problem.
+    if (entry?.message) note.title = entry.message;
+    tr.append(note);
+    return;
+  }
+
+  // An em dash for every field a loan sheet does not have, rather than a blank cell: a loan
+  // whose own row was never written — the state confirmLoan's second failure message leaves
+  // behind — is otherwise four empty columns that read as the page having gone wrong.
+  const { info } = entry;
+  appendCells(tr, [
+    {
+      className: 'col-date',
+      text: info.issued === null ? info.issuedText || '—' : formatSerialDate(info.issued),
+    },
+    // Ellipsised with the full address on the tooltip, the same treatment the history's
+    // author column gets and for the same reason: an email is long beside four short figures.
+    { className: 'col-author', text: info.issuer || '—', title: info.issuer, clip: true },
+    {
+      className: 'col-value',
+      text: info.principal === null ? '—' : scoreFormat.format(info.principal),
+    },
+    { className: 'col-value', text: info.rate === null ? '—' : rateFormat.format(info.rate) },
+  ]);
+}
+
+// The five rows of the current page: their ids at once, out of the list already read, and
+// their figures in whatever state each row's own read is in.
+function renderLoanPage() {
+  const start = loanPage * LOAN_PAGE_SIZE;
+  const page = loans.slice(start, start + LOAN_PAGE_SIZE);
+
+  const fragment = document.createDocumentFragment();
+  loanRowsPage = [];
+
+  for (const loan of page) {
+    const tr = document.createElement('tr');
+    tr.append(loanIdCell(loan));
+    fillLoanRow(tr, loan);
+    loanRowsPage.push({ loan, tr });
+    fragment.append(tr);
+  }
+
+  // One append rather than one per row, and one clear rather than removeChild in a loop.
+  const body = el('loan-rows');
+  body.textContent = '';
+  body.append(fragment);
+
+  renderLoanPager();
+}
+
+// Hidden below one page's worth of loans: "1–3 of 3" beside two dead buttons is noise.
+function renderLoanPager() {
+  const pager = el('loan-pager');
+  if (loans.length <= LOAN_PAGE_SIZE) {
+    pager.hidden = true;
+    return;
+  }
+
+  const start = loanPage * LOAN_PAGE_SIZE;
+  const end = Math.min(start + LOAN_PAGE_SIZE, loans.length);
+  el('loan-range').textContent = `${start + 1}–${end} of ${loans.length}`;
+  el('loan-prev').disabled = loanPage === 0;
+  el('loan-next').disabled = end === loans.length;
+  pager.hidden = false;
+}
+
+// Reads the figures for the rows now on screen, and nothing else.
+//
+// Not awaited, and deliberately not one after another: five sequential reads would make the
+// bottom row wait on the four above it, where the whole point of showing a page at a time is
+// that what is on screen arrives as soon as it can. Rows already read fire nothing at all,
+// which is what makes paging back instant.
+function loadLoanPage() {
+  // Captured rather than read inside the handlers: by the time one runs, the column may be
+  // showing somebody else, and this read's answer belongs to whoever it was asked for.
+  const customerId = selectedId;
+
+  for (const { loan } of loanRowsPage) {
+    if (loan.fileId === '' || loanInfo.has(loan.fileId)) continue;
+    const { fileId } = loan;
+    loanInfo.set(fileId, { state: 'loading' });
+
+    api
+      .readLoanInfo(fileId)
+      .then((info) => settleLoanRead(customerId, fileId, { state: 'ready', info }))
+      .catch((error) =>
+        settleLoanRead(customerId, fileId, { state: 'error', message: error?.message ?? '' }),
+      );
+  }
+}
+
+// Where one loan's read lands. Nothing at all happens if the column has moved on to another
+// customer — including the cache write, since the cache belongs to the customer that was open
+// when the read was fired. For the customer still on screen the result is kept whether or not
+// its row is currently visible, so a page turned away from and back to needs no second read.
+//
+// A failure is one row's line and nothing louder. It is not a reason to blank the section, nor
+// to bounce to the sign-in screen the way handleFailure would — the same reasoning as
+// loadActions. An expired token is the exception in principle, and the next request the page
+// makes produces that bounce anyway.
+function settleLoanRead(customerId, fileId, entry) {
+  if (customerId !== selectedId) return;
+  loanInfo.set(fileId, entry);
+  // Every row for this loan, not the first: two rows on the Loans tab can name one file id.
+  for (const row of loanRowsPage) {
+    if (row.loan.fileId === fileId) fillLoanRow(row.tr, row.loan);
+  }
+}
+
+// Turning a page reads nothing off the customer's sheet — `loans` already holds the whole
+// list, and only the five rows now on screen need a request of their own.
+function turnLoanPage(direction) {
+  // Guards the state rather than the user: the pager is hidden whenever there is no list to
+  // page, so these buttons cannot be reached in that state.
+  if (loans === null || loans.length === 0) return;
+
+  const lastPage = Math.ceil(loans.length / LOAN_PAGE_SIZE) - 1;
+  const next = Math.min(Math.max(loanPage + direction, 0), lastPage);
+  if (next === loanPage) return;
+
+  loanPage = next;
+  renderLoanPage();
+  loadLoanPage();
 }
 
 async function loadSheetData(spreadsheetId) {
@@ -431,15 +672,20 @@ async function loadSheetData(spreadsheetId) {
 
   // Disabled until the read comes back, because whether this sheet even has a Loans tab is
   // one of the things it answers.
-  el('loan-list').textContent = '';
-  el('loan-list').hidden = true;
+  //
+  // The per-loan reads are dropped along with the table: this runs for a Refresh as well as
+  // for a new selection, and a Refresh is asked for precisely when the figures may have
+  // changed underneath. The page number survives — it describes where you are looking, not
+  // what was read — and renderLoans clamps it against the list that comes back.
+  hideLoansTable();
+  loanInfo.clear();
   el('loans-count').hidden = true;
   loansTabPresent = false;
   el('loan-add').disabled = true;
   setLoansStatus('Loading…');
 
   try {
-    const { score, history, loans } = await api.readSheetData(spreadsheetId);
+    const { score, history, loans: loanList } = await api.readSheetData(spreadsheetId);
     // Clicking through the list faster than Sheets answers would otherwise let an older
     // response paint over a newer one — which matters more now that a whole table rides
     // on it than it did for a single number.
@@ -458,7 +704,7 @@ async function loadSheetData(spreadsheetId) {
     // zero does have entries, and used to be told it had none.
     hint.hidden = history.length > 0;
 
-    renderLoans(loans);
+    renderLoans(loanList);
   } catch (error) {
     if (spreadsheetId !== selectedId) return;
     scoreNode.textContent = '—';
@@ -760,6 +1006,10 @@ async function confirmLoan() {
   }
 
   setAddLoanStatus(null);
+  // Both failure messages above promise the loan is "in the list below", and the list is in
+  // the tab's own append order — so the new loan is on its last page, which is not the page
+  // the table is showing. This is what makes renderLoans open on it instead.
+  loanReveal = loanId;
   // Re-read either way: the loan is on the customer's tab now, so it belongs in the list
   // whether or not its own row was written.
   //
@@ -927,6 +1177,8 @@ async function boot() {
   });
   el('loan-confirm-add').addEventListener('click', () => void confirmLoan());
   el('loan-confirm-cancel').addEventListener('click', cancelLoan);
+  el('loan-prev').addEventListener('click', () => turnLoanPage(-1));
+  el('loan-next').addEventListener('click', () => turnLoanPage(1));
 
   const missing = missingConfigKeys();
   if (missing.length > 0) {
