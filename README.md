@@ -195,7 +195,7 @@ The customer's sheet gets a second tab, `Loans`, which is what ties the two toge
 | | A (Loan ID) | B (File ID) |
 |---|---|---|
 | 1 | Loan ID | File ID |
-| 2 | LQ7XM3B | `1COTxRspErgRNbPAumbkSY…` |
+| 2 | LG75VZ | `1COTxRspErgRNbPAumbkSY…` |
 
 The id is the part meant for people. The file id is machinery — see [Drive
 layout](#drive-layout) for why it is stored rather than looked up. A row typed by hand with
@@ -211,40 +211,79 @@ hand.
 
 ### Loan ids
 
-`L` then six symbols, e.g. `LQ7XM3B`. The alphabet is Crockford's base-32,
+`L` then five symbols, e.g. `LG75VZ`. The alphabet is Crockford's base-32,
 `0123456789ABCDEFGHJKMNPQRSTVWXYZ` — no `I`, `L`, `O` or `U`, so nothing inside an id can be
 misread as anything else in it.
 
 The id goes to the customer, which rules out a counter: `L0001` followed by `L0002` says how
-much business the bank has written. So it is the **second it was minted in**, counted from
-2026-01-01 UTC, put through a fixed scramble before being written in base 32:
+much business the bank has written. So it is a **clock reading, scrambled** — but scrambled
+in two halves rather than one, because the two audiences want opposite things from it:
 
-```js
-x = (n ^ salt) * 0x2545F491  mod 2^30
-x = x ^ (x >>> 15)
-x = x * 0x27220A95           mod 2^30
+```
+L G7 5VZ
+│ │  └──── the three-second bucket within that day, scrambled over 15 bits
+│ └─────── the day it was minted on,                scrambled over 10 bits
+└───────── the system: L for a loan, D for a deposit later
+
+  2026-08-27 09:14:03 UTC  ->  LG75VZ
+  2026-08-27 09:14:09 UTC  ->  LG75HE
+  2026-08-27 11:02:47 UTC  ->  LG7RP8      every loan that day begins LG7
+  2026-08-27 16:30:00 UTC  ->  LG7QWV
+
+  2026-08-26 09:14:03 UTC  ->  LP4WPZ      neighbouring days share nothing
+  2026-08-28 09:14:03 UTC  ->  LD1MPR
 ```
 
-Every step is a bijection on exactly 30 bits — xor with a constant is invertible,
-multiplying by an odd constant is invertible modulo any power of two, and `x ^ (x >>> 15)`
-is its own inverse at this width. So **distinct seconds can never produce the same id**,
-which is what lets one be minted without looking up the ids that already exist, and is why
-creating a loan is a single Drive request. `Math.imul` is used for the multiplications
-because a plain `*` would lose precision past 2^53.
+The **day stamp** is for the person issuing loans: a day's work reads as one group at a
+glance. It is a scramble and not a date, so the customer gets nothing from it — not the date,
+and above all not a count. The **tail** separates the loans inside that day. Both halves go
+through the same function, at their own width:
+
+```js
+x = (n ^ salt) * 0x2545F491      mod 2^width
+x = x ^ (x >>> ceil(width / 2))
+x = x * 0x27220A95               mod 2^width
+```
+
+Every step is a bijection at that width — xor with a constant is invertible, multiplying by
+an odd constant is invertible modulo any power of two, and `x ^ (x >>> ceil(width / 2))` is
+its own inverse, the half-width shift leaving the top half of the bits untouched to undo the
+bottom half with. So **distinct days inside a cycle can never share a stamp, and distinct
+buckets inside a day can never share a tail** — two ids that begin alike really were written
+on the same day. That is also what lets one be minted without looking up the ids that already
+exist, which is why creating a loan is a single Drive request. `Math.imul` is used for the
+multiplications because a plain `*` would lose precision past 2^53.
+
+The salts carry the prefix, so the scheme generalises: deposits will mint `D…` ids from the
+same code, and a loan and a deposit written in the same second come out looking unrelated
+rather than as `LG75VZ` beside `DG75VZ`. The tail's salt carries the **un-wrapped day**
+as well — without which the same clock time on two days would give the same tail, and a
+recycled stamp would revive a whole id rather than just its first two symbols. The day has to
+be folded down into the low bits to survive the mask (`h ^= h >>> 16`): the low bits of a
+product depend only on the low bits of its inputs, so a plain shifted-in day disappears.
 
 Consequences worth knowing:
 
-- 32⁶ is 2³⁰, about 1.07 billion, which is **34 years of seconds** — the space runs out in
-  2060 and ids begin repeating. Six symbols is the smallest width that reaches that far at
-  one-second resolution; five would have wrapped after 388 days.
-- **Two loans created in the same second get the same id.** Drive allows duplicate names, so
-  that produces two files with one label. It is not corruption — the customer's sheet stores
-  the file id, so every link still opens the right sheet — but the id stops being unique to
-  a person quoting it. Left unguarded: one `files.list` filtered by name before the copy
-  would close it if it ever matters at human pace.
-- The `salt` is derived from the prefix, so the scheme generalises. Deposits will mint `D…`
-  ids from the same code, and a loan and a deposit written in the same second come out
-  looking unrelated rather than as `LQ7XM3B` beside `DQ7XM3B`.
+- **UTC, so the day rolls over at midnight UTC** — 01:00 or 02:00 for a European issuer,
+  19:00 on the US east coast. West of UTC an evening session straddles two stamps. This is
+  not the same boundary as the loan's own issued date, which `api.js` stamps from the local
+  clock, so near midnight the two can name different days. Nothing reads a date off the
+  stamp, so there is nothing there for them to disagree about.
+- **Two loans minted in the same three-second bucket get the same id.** Drive allows
+  duplicate names, so that produces two files with one label. It is not corruption — the
+  customer's sheet stores the file id, so every link still opens the right sheet — but the id
+  stops being unique to a person quoting it. Unreachable in practice: the form has to wait
+  out a Drive round trip before it can be filled in again. Left unguarded either way; one
+  `files.list` filtered by name before the copy would close it if it ever mattered.
+- 32² is 1024 days, or **two years and ten months**, before day stamps start coming round
+  again. Past that a stamp can repeat, though the tail behind it will not.
+- Twenty-five bits is the price of six characters. For loans on *different* days the odds of
+  a clash come to `2⁻¹⁰ × 2⁻¹⁵ = 2⁻²⁵`, exactly what a uniformly random six-character id
+  would give — the structure costs nothing, and inside a day it does better than random,
+  since distinct buckets are guaranteed distinct. At a couple of loans a day that is roughly
+  a one-in-six chance of ever seeing one duplicate label across five years. A four-symbol
+  tail at one-second resolution buys back a factor of 32 for one more character, if it ever
+  matters.
 
 The loan sheet's **name is its id**, and that is the only place it is recorded. Writing it
 into the sheet as well would give the file a way to disagree with itself the first time

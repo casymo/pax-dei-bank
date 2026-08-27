@@ -361,7 +361,7 @@ a:focus-visible {
   margin-bottom: 0.75rem;
 }
 
-/* An id is seven characters and a customer has a handful of loans, so they lay out as a
+/* An id is six characters and a customer has a handful of loans, so they lay out as a
    wrapping row of small targets rather than as a table — the same shape as the action
    buttons above, hence the same measurements. */
 .loan-list {
